@@ -1986,6 +1986,17 @@ int bond_enslave(struct net_device *bond_dev, struct net_device *slave_dev,
 			else
 				bond_ether_setup(bond_dev);
 
+			/* af_packet decides how to validate a frame from
+			 * the device type and keeps the RCU read lock until
+			 * the frame is queued.  bond_ether_setup() does not
+			 * close the device, and a sender can wake between
+			 * the dev_close() in bond_setup_by_slave() and the
+			 * change: wait for those that saw the old type
+			 * before the slave is attached, as
+			 * team_dev_type_check_change() does.
+			 */
+			synchronize_net();
+
 			call_netdevice_notifiers(NETDEV_POST_TYPE_CHANGE,
 						 bond_dev);
 		}
