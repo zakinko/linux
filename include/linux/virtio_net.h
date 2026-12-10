@@ -271,17 +271,13 @@ virtio_net_l4_start(struct sk_buff *skb, unsigned int nhoff, __be16 proto,
 	return false;
 }
 
-/* Does checksum metadata match a known TCP or UDP header? */
+/* Does checksum metadata match the TCP or UDP header that
+ * virtio_net_l4_start() found at @thoff?
+ */
 static inline bool
-virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
-				     unsigned int nhoff, __be16 proto)
+virtio_net_csum_partial_ok_l4(struct sk_buff *skb, u8 hdr_gso_type,
+			      __be16 proto, unsigned int thoff, int ip_proto)
 {
-	unsigned int thoff;
-	int ip_proto;
-
-	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
-		return false;
-
 	if (skb_checksum_start_offset(skb) != thoff)
 		return false;
 
@@ -319,6 +315,21 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	}
 }
 
+/* Does checksum metadata match a known TCP or UDP header? */
+static inline bool
+virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
+				     unsigned int nhoff, __be16 proto)
+{
+	unsigned int thoff;
+	int ip_proto;
+
+	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
+		return false;
+
+	return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto, thoff,
+					     ip_proto);
+}
+
 /* Skip an inner Ethernet header and its VLAN tags at *@off. */
 static inline bool virtio_net_skip_teb(struct sk_buff *skb, unsigned int *off,
 				       __be16 *proto)
@@ -345,7 +356,8 @@ static inline bool virtio_net_skip_teb(struct sk_buff *skb, unsigned int *off,
 /* Where does the tunnel header behind the UDP header at @th put the
  * inner network header?  Only the IANA ports of VXLAN and GENEVE are
  * known.  Returns 1 with *@off and *@proto set, 0 for another port,
- * -EINVAL if the tunnel header is truncated or malformed.
+ * -EINVAL if the tunnel header is truncated or not one that is followed
+ * here.
  */
 static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
 					   unsigned int th, unsigned int *off,
@@ -365,8 +377,14 @@ static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
 		if (!pskb_may_pull(skb, *off + sizeof(*vxh)))
 			return -EINVAL;
 		vxh = (const void *)(skb->data + *off);
-		/* RFC 7348 5: the I flag is set for a valid VNI. */
-		if (!(vxh->vx_flags & VXLAN_HF_VNI))
+		/* RFC 7348 5: the I flag, the other bits reserved.  With
+		 * any of them set this is an extension (GBP, RCO, or GPE
+		 * with its next protocol field), or not VXLAN at all:
+		 * vxlan_rcv() drops what it has no extension enabled for,
+		 * and the header is not followed here either.
+		 */
+		if (vxh->vx_flags != VXLAN_HF_VNI ||
+		    vxh->vx_vni & ~VXLAN_VNI_MASK)
 			return -EINVAL;
 		*off += sizeof(*vxh);
 		*proto = htons(ETH_P_TEB);
@@ -378,8 +396,11 @@ static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
 		if (!pskb_may_pull(skb, *off + sizeof(*gnvh)))
 			return -EINVAL;
 		gnvh = (const void *)(skb->data + *off);
-		/* RFC 8926 3.4: version 0; opt_len counts 4-byte words. */
-		if (gnvh->ver != 0)
+		/* RFC 8926 3.4: version 0; opt_len counts 4-byte words.
+		 * An OAM packet is not a data packet, as for
+		 * geneve_gro_receive().
+		 */
+		if (gnvh->ver != 0 || gnvh->oam)
 			return -EINVAL;
 		*off += sizeof(*gnvh) + gnvh->opt_len * 4;
 		*proto = gnvh->proto_type;
@@ -401,11 +422,15 @@ static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
  */
 static inline bool virtio_net_encap_inner(struct sk_buff *skb,
 					  unsigned int th, int ip_proto,
-					  unsigned int *off, __be16 *proto)
+					  unsigned int *off, __be16 *proto,
+					  unsigned int *end)
 {
+	const struct udphdr *uh;
 	const __be16 *greh;
+	unsigned int ulen;
 	__be16 flags;
 
+	*end = skb->len;
 	switch (ip_proto) {
 	case IPPROTO_IPIP:
 		*off = th;
@@ -433,7 +458,18 @@ static inline bool virtio_net_encap_inner(struct sk_buff *skb,
 			return virtio_net_skip_teb(skb, off, proto);
 		return true;
 	case IPPROTO_UDP:
-		return virtio_net_udp_tnl_inner(skb, th, off, proto) > 0;
+		if (virtio_net_udp_tnl_inner(skb, th, off, proto) <= 0)
+			return false;
+		/* The length is from the frame: the datagram can end
+		 * before the frame does, and what is behind it is not
+		 * the inner packet.
+		 */
+		uh = (const void *)(skb->data + th);
+		ulen = ntohs(uh->len);
+		if (ulen < sizeof(*uh) || ulen > skb->len - th)
+			return false;
+		*end = th + ulen;
+		return true;
 	default:
 		return false;
 	}
@@ -443,7 +479,7 @@ static inline bool
 virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 			   u8 hdr_gso_type)
 {
-	unsigned int thoff, inner;
+	unsigned int thoff, inner, end;
 	int nhoff, ip_proto;
 	__be16 proto;
 
@@ -458,9 +494,13 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
 		return false;
 
-	if (virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
-						 proto))
-		return true;
+	/* The outer headers are walked once, for both cases below. */
+	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
+		return false;
+
+	if (skb_checksum_start_offset(skb) <= thoff)
+		return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto,
+						     thoff, ip_proto);
 
 	/* A guest without tunnel offload, but with NETIF_F_HW_CSUM, leaves
 	 * the inner checksum of IPIP, GRE or UDP tunnel packets partial:
@@ -469,12 +509,17 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	 * Not for GSO, where segmentation would need the tunnel GSO type.
 	 */
 	if ((hdr_gso_type & ~VIRTIO_NET_HDR_GSO_ECN) != VIRTIO_NET_HDR_GSO_NONE ||
-	    !virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto) ||
-	    !virtio_net_encap_inner(skb, thoff, ip_proto, &inner, &proto))
+	    !virtio_net_encap_inner(skb, thoff, ip_proto, &inner, &proto,
+				    &end) ||
+	    !virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, inner,
+						  proto))
 		return false;
 
-	return virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, inner,
-						   proto);
+	/* The checksum field is in the inner packet the outer headers
+	 * describe, not behind it.
+	 */
+	return skb_checksum_start_offset(skb) + skb->csum_offset +
+	       sizeof(__sum16) <= end;
 }
 
 /*
