@@ -95,15 +95,23 @@ static inline struct iphdr *virtio_net_ip4_parse(struct sk_buff *skb,
 	return (struct iphdr *)(skb->data + nhoff);
 }
 
+/* Values of net.core.virtio_net_hdr_validate. */
+enum {
+	VIRTIO_NET_HDR_VALIDATE_OFF,
+	VIRTIO_NET_HDR_VALIDATE_ON,
+	/* Only while something that can look at packets is attached. */
+	VIRTIO_NET_HDR_VALIDATE_AUTO,
+};
+
 /* Defined in net/core/dev.c, enabled while any network namespace
- * has net.core.virtio_net_hdr_validate set to 0.
+ * has net.core.virtio_net_hdr_validate set to something other than 1.
  */
 DECLARE_STATIC_KEY_FALSE(virtio_net_hdr_validate_disabled_key);
 
 static inline bool virtio_net_hdr_validate_disabled(struct sk_buff *skb)
 {
 	const struct net *net;
-	bool disabled;
+	u8 mode;
 
 	if (!static_branch_unlikely(&virtio_net_hdr_validate_disabled_key))
 		return false;
@@ -113,10 +121,12 @@ static inline bool virtio_net_hdr_validate_disabled(struct sk_buff *skb)
 	 */
 	rcu_read_lock();
 	net = dev_net_rcu(skb->dev);
-	disabled = !READ_ONCE(net->core.sysctl_virtio_net_hdr_validate);
+	mode = READ_ONCE(net->core.sysctl_virtio_net_hdr_validate);
 	rcu_read_unlock();
 
-	return disabled;
+	if (mode == VIRTIO_NET_HDR_VALIDATE_AUTO)
+		return !net_skb_observed();
+	return mode == VIRTIO_NET_HDR_VALIDATE_OFF;
 }
 
 /* nsh_gso_segment() gives up once the GSO recursion count passes

@@ -706,6 +706,7 @@ static int virtio_net_hdr_validate_sysctl(const struct ctl_table *table,
 					  size_t *lenp, loff_t *ppos)
 {
 	u8 *value = table->data;
+	bool was_on, is_on;
 	u8 old, new;
 	int ret;
 
@@ -720,8 +721,10 @@ static int virtio_net_hdr_validate_sysctl(const struct ctl_table *table,
 	old = READ_ONCE(*value);
 	ret = proc_dou8vec_minmax(table, write, buffer, lenp, ppos);
 	new = READ_ONCE(*value);
-	if (write && !ret && old != new) {
-		if (new)
+	was_on = old == VIRTIO_NET_HDR_VALIDATE_ON;
+	is_on = new == VIRTIO_NET_HDR_VALIDATE_ON;
+	if (write && !ret && was_on != is_on) {
+		if (is_on)
 			static_branch_dec(&virtio_net_hdr_validate_disabled_key);
 		else
 			static_branch_inc(&virtio_net_hdr_validate_disabled_key);
@@ -798,7 +801,7 @@ static const struct ctl_table netns_core_table[] = {
 		.mode		= 0644,
 		.proc_handler	= virtio_net_hdr_validate_sysctl,
 		.extra1		= SYSCTL_ZERO,
-		.extra2		= SYSCTL_ONE
+		.extra2		= SYSCTL_TWO
 	},
 	/* sysctl_core_net_init() will set the values after this
 	 * to readonly in network namespaces
@@ -914,7 +917,8 @@ static __net_exit void sysctl_core_net_exit(struct net *net)
 	tbl = net->core.sysctl_hdr->ctl_table_arg;
 	unregister_net_sysctl_table(net->core.sysctl_hdr);
 	BUG_ON(tbl == netns_core_table);
-	if (!net->core.sysctl_virtio_net_hdr_validate)
+	if (net->core.sysctl_virtio_net_hdr_validate !=
+	    VIRTIO_NET_HDR_VALIDATE_ON)
 		static_branch_dec(&virtio_net_hdr_validate_disabled_key);
 #if IS_ENABLED(CONFIG_RPS)
 	kfree(net->core.rps_default_mask);

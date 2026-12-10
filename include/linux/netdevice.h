@@ -3595,6 +3595,17 @@ static inline bool dev_validate_header(const struct net_device *dev,
 	return false;
 }
 
+/* Is anything attached that can look at a packet between the point
+ * where it enters the stack and the point where it leaves: a netfilter
+ * hook, a tc or tcx classifier, generic XDP, or a datapath that
+ * registered itself with net_skb_observer_inc()?  The answer is for the
+ * whole host, not for one network namespace or device, as a packet
+ * can go on to any of them.
+ */
+bool net_skb_observed(void);
+void net_skb_observer_inc(void);
+void net_skb_observer_dec(void);
+
 static inline bool dev_has_header(const struct net_device *dev)
 {
 	return dev->header_ops && dev->header_ops->create;

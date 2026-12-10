@@ -358,6 +358,7 @@ static inline bool __maybe_unused nf_egress_hook(const struct nf_hook_ops *reg,
 
 static void nf_static_key_inc(const struct nf_hook_ops *reg, int pf)
 {
+	net_skb_observer_inc();
 #ifdef CONFIG_JUMP_LABEL
 	int hooknum;
 
@@ -373,6 +374,7 @@ static void nf_static_key_inc(const struct nf_hook_ops *reg, int pf)
 
 static void nf_static_key_dec(const struct nf_hook_ops *reg, int pf)
 {
+	net_skb_observer_dec();
 #ifdef CONFIG_JUMP_LABEL
 	int hooknum;
 

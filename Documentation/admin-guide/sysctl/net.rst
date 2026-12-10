@@ -258,6 +258,10 @@ When disabled, the header is trusted not to corrupt the packet, and the
 checksum is offloaded to hardware (or not verified if it never reaches
 hardware). This is only safe if no protocol is processing the packets.
 
+With 2, the packet is validated only while something that can look at
+packets is attached anywhere on the host: a netfilter hook, a tc or tcx
+classifier, generic XDP or an openvswitch datapath.
+
 The setting is per network namespace, but only writable by the host
 root: it is read-only in a network namespace owned by a user namespace
 other than the initial one, so root there cannot disable the validation.

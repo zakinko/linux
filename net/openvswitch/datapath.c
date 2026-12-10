@@ -1926,6 +1926,7 @@ static int ovs_dp_cmd_new(struct sk_buff *skb, struct genl_info *info)
 
 	ovs_net = net_generic(ovs_dp_get_net(dp), ovs_net_id);
 	list_add_tail_rcu(&dp->list_node, &ovs_net->dps);
+	net_skb_observer_inc();
 
 	ovs_unlock();
 
@@ -1974,6 +1975,7 @@ static void __dp_destroy(struct datapath *dp)
 	}
 
 	list_del_rcu(&dp->list_node);
+	net_skb_observer_dec();
 
 	/* OVSP_LOCAL is datapath internal port. We need to make sure that
 	 * all ports in datapath are destroyed first before freeing datapath.

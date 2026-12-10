@@ -2432,7 +2432,7 @@ DEFINE_STATIC_KEY_FALSE(netstamp_needed_key);
 EXPORT_SYMBOL(netstamp_needed_key);
 
 /* Enabled while any network namespace has net.core.virtio_net_hdr_validate
- * set to 0.
+ * set to something other than 1.
  */
 DEFINE_STATIC_KEY_FALSE(virtio_net_hdr_validate_disabled_key);
 EXPORT_SYMBOL(virtio_net_hdr_validate_disabled_key);
@@ -5898,6 +5898,48 @@ void generic_xdp_tx(struct sk_buff *skb, const struct bpf_prog *xdp_prog)
 }
 
 static DEFINE_STATIC_KEY_FALSE(generic_xdp_needed_key);
+
+/* Observers that have no static key of their own here: netfilter
+ * hooks of any family, the openvswitch datapath.
+ */
+static DEFINE_STATIC_KEY_FALSE(net_skb_observers_key);
+
+void net_skb_observer_inc(void)
+{
+	static_branch_inc(&net_skb_observers_key);
+}
+EXPORT_SYMBOL_GPL(net_skb_observer_inc);
+
+void net_skb_observer_dec(void)
+{
+	static_branch_dec(&net_skb_observers_key);
+}
+EXPORT_SYMBOL_GPL(net_skb_observer_dec);
+
+bool net_skb_observed(void)
+{
+#ifdef CONFIG_NET_INGRESS
+	if (static_branch_unlikely(&ingress_needed_key))
+		return true;
+#endif
+#ifdef CONFIG_NET_EGRESS
+	if (static_branch_unlikely(&egress_needed_key))
+		return true;
+#endif
+#ifdef CONFIG_NET_XGRESS
+	if (static_branch_unlikely(&tcx_needed_key))
+		return true;
+#endif
+#ifdef CONFIG_NET_CLS_ACT
+	/* Classifiers on a qdisc that is not clsact or ingress. */
+	if (static_branch_unlikely(&tcf_sw_enabled_key))
+		return true;
+#endif
+	if (static_branch_unlikely(&generic_xdp_needed_key))
+		return true;
+	return static_branch_unlikely(&net_skb_observers_key);
+}
+EXPORT_SYMBOL_GPL(net_skb_observed);
 
 int do_xdp_generic(const struct bpf_prog *xdp_prog, struct sk_buff **pskb)
 {
