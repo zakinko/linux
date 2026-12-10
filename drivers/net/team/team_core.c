@@ -2372,6 +2372,11 @@ static int team_dev_type_check_change(struct net_device *dev,
 	 * that none that saw the old type transmits through it.
 	 */
 	synchronize_net();
+	/* What a qdisc still holds was queued, and validated, as a frame
+	 * of the old type.  The device was not deactivated, which would
+	 * have dropped it: do so here.
+	 */
+	qdisc_reset_all_tx_gt(dev, 0);
 	call_netdevice_notifiers(NETDEV_POST_TYPE_CHANGE, dev);
 	return 0;
 }
