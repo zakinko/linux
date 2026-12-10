@@ -197,6 +197,15 @@ virtio_net_l3_start(struct sk_buff *skb, bool has_eth, int *nhoff,
 		 */
 		if (*nhoff < 0 || (unsigned int)*nhoff >= skb->len)
 			return false;
+		/* NSH has no version nibble to tell it by (RFC 8300 2.2
+		 * has a 2-bit version of 0): here only the sender says so,
+		 * as tun does from the protocol in struct tun_pi.  The
+		 * stack goes by the same claim.
+		 */
+		if (skb->protocol == htons(ETH_P_NSH)) {
+			*proto = skb->protocol;
+			return true;
+		}
 		/* No L2 header to cross-check with: take the protocol
 		 * from the IP version at the network header.
 		 */
