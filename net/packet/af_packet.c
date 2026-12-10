@@ -2778,6 +2778,14 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 	return tp_len;
 }
 
+/* Does a port of a bond or team not build an Ethernet header? */
+static int packet_lower_no_eth(struct net_device *lower,
+			       struct netdev_nested_priv *priv)
+{
+	return !dev_has_header(lower) ||
+	       READ_ONCE(lower->hard_header_len) < ETH_HLEN;
+}
+
 /* The device says how its frames start.  dev->type alone does not:
  * TUNSETLINK can make an IFF_TUN device ARPHRD_ETHER while its frames
  * still start with the L3 header, and such a device has no link layer
@@ -2808,6 +2816,20 @@ static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 	bool has_eth = has_ll && hard_header_len >= ETH_HLEN &&
 		       (type == ARPHRD_ETHER || type == ARPHRD_LOOPBACK ||
 			ops->parse_protocol == eth_header_parse_protocol);
+	bool can_validate;
+
+	/* A bond or team has the Ethernet header_ops, type and
+	 * hard_header_len of an Ethernet device whatever its ports are,
+	 * and hands them the frame as it is.  Over an IFF_TUN device that
+	 * TUNSETLINK made ARPHRD_ETHER the frame is L3 from offset 0: the
+	 * device is Ethernet only if every port builds an Ethernet header.
+	 * The callers hold the RCU read lock.
+	 */
+	if (has_eth && netif_is_lag_master(dev) &&
+	    netdev_walk_all_lower_dev_rcu((struct net_device *)dev,
+					  packet_lower_no_eth, NULL))
+		has_eth = false;
+
 	/* Without header_ops the frame is L3 from offset 0 only if the
 	 * device has no link layer header at all.  ppp and teql have a
 	 * hard_header_len and do not strip it, and for a frame shorter
@@ -2815,7 +2837,7 @@ static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 	 * all the same: go by the length, not by where the network
 	 * header is.
 	 */
-	bool can_validate = has_eth || (!has_ll && !hard_header_len);
+	can_validate = has_eth || (!has_ll && !hard_header_len);
 
 	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr, can_validate,
 					     has_eth, vio_le());
