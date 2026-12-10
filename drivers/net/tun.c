@@ -180,6 +180,12 @@ struct tun_prog {
  * device, socket filter, sndbuf and vnet header size were restore when the
  * file were attached to a persist device.
  */
+/* What ethtool -S reports and dev->tstats has no field for. */
+struct tun_pcpu_stats {
+	u64_stats_t rx_csum_sw;
+	struct u64_stats_sync syncp;
+};
+
 struct tun_struct {
 	struct tun_file __rcu	*tfiles[MAX_TAP_QUEUES];
 	unsigned int            numqueues;
@@ -212,7 +218,7 @@ struct tun_struct {
 	u32 rx_batched;
 	atomic_long_t rx_frame_errors;
 	/* Per CPU: bumped on the receive path of every queue. */
-	unsigned long __percpu *rx_csum_sw;
+	struct tun_pcpu_stats __percpu *pcpu_stats;
 	struct bpf_prog __rcu *xdp_prog;
 	struct tun_prog __rcu *steering_prog;
 	struct tun_prog __rcu *filter_prog;
@@ -980,8 +986,8 @@ static int tun_net_init(struct net_device *dev)
 	if (err < 0)
 		return err;
 
-	tun->rx_csum_sw = alloc_percpu(unsigned long);
-	if (!tun->rx_csum_sw) {
+	tun->pcpu_stats = netdev_alloc_pcpu_stats(struct tun_pcpu_stats);
+	if (!tun->pcpu_stats) {
 		security_tun_dev_free_security(tun->security);
 		return -ENOMEM;
 	}
@@ -1007,7 +1013,7 @@ static int tun_net_init(struct net_device *dev)
 			 ifr->ifr_flags & IFF_NAPI_FRAGS, false);
 	if (err < 0) {
 		tun_flow_uninit(tun);
-		free_percpu(tun->rx_csum_sw);
+		free_percpu(tun->pcpu_stats);
 		security_tun_dev_free_security(tun->security);
 		return err;
 	}
@@ -1810,6 +1816,22 @@ out:
 	return NULL;
 }
 
+/* Called from process context only, like dev_sw_netstats_rx_add() in
+ * tun_get_user(): disabling preemption is enough to keep the writers
+ * of one CPU apart.
+ */
+static void tun_rx_csum_sw_inc(struct tun_struct *tun)
+{
+	struct tun_pcpu_stats *stats;
+
+	preempt_disable();
+	stats = this_cpu_ptr(tun->pcpu_stats);
+	u64_stats_update_begin(&stats->syncp);
+	u64_stats_inc(&stats->rx_csum_sw);
+	u64_stats_update_end(&stats->syncp);
+	preempt_enable();
+}
+
 /* Get packet from user space buffer */
 static ssize_t tun_get_user(struct tun_struct *tun, struct tun_file *tfile,
 			    void *msg_control, struct iov_iter *from,
@@ -1985,7 +2007,7 @@ static ssize_t tun_get_user(struct tun_struct *tun, struct tun_file *tfile,
 		err = -EINVAL;
 		goto free_skb;
 	} else if (err > 0) {
-		this_cpu_inc(*tun->rx_csum_sw);
+		tun_rx_csum_sw_inc(tun);
 		err = 0;
 	}
 
@@ -2459,7 +2481,7 @@ static void tun_free_netdev(struct net_device *dev)
 	BUG_ON(!(list_empty(&tun->disabled)));
 
 	tun_flow_uninit(tun);
-	free_percpu(tun->rx_csum_sw);
+	free_percpu(tun->pcpu_stats);
 	security_tun_dev_free_security(tun->security);
 	__tun_set_ebpf(tun, &tun->steering_prog, NULL);
 	__tun_set_ebpf(tun, &tun->filter_prog, NULL);
@@ -2684,7 +2706,7 @@ build:
 		ret = -EINVAL;
 		goto out;
 	} else if (ret > 0) {
-		this_cpu_inc(*tun->rx_csum_sw);
+		tun_rx_csum_sw_inc(tun);
 		ret = 0;
 	}
 
@@ -3862,8 +3884,18 @@ static void tun_get_ethtool_stats(struct net_device *dev,
 	u64 sum = 0;
 	int cpu;
 
-	for_each_possible_cpu(cpu)
-		sum += *per_cpu_ptr(tun->rx_csum_sw, cpu);
+	for_each_possible_cpu(cpu) {
+		const struct tun_pcpu_stats *stats;
+		unsigned int start;
+		u64 val;
+
+		stats = per_cpu_ptr(tun->pcpu_stats, cpu);
+		do {
+			start = u64_stats_fetch_begin(&stats->syncp);
+			val = u64_stats_read(&stats->rx_csum_sw);
+		} while (u64_stats_fetch_retry(&stats->syncp, start));
+		sum += val;
+	}
 	data[0] = sum;
 }
 
