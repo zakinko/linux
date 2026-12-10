@@ -887,9 +887,11 @@ virtio_net_ip6_final_dst(struct sk_buff *skb, unsigned int nhoff,
  * inner_nh_offset is a sender claim; an inner packet can carry
  * something that parses as a valid L3 header at the claimed offset
  * while the real one, and so the real transport header, is elsewhere.
- * For the IANA ports of VXLAN and GENEVE the real offset follows from
- * the tunnel header, so check the claim against it.  Other ports
- * cannot be told apart here, and are left as they are.
+ * The real offset follows from the tunnel header, but what the tunnel
+ * is can only be guessed from the port: VXLAN on 4789 and GENEVE on
+ * 6081 are defaults, and either port can carry something else.  So
+ * this is for a packet that is not GSO, where a wrong guess costs a
+ * checksum in software.  A GSO packet would have to be dropped.
  */
 static inline bool
 virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
@@ -897,12 +899,9 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 {
 	unsigned int off;
 	__be16 proto;
-	int ret;
 
-	ret = virtio_net_udp_tnl_inner(skb, outer_th, &off, &proto);
-	if (ret <= 0)
-		return !ret;
-	return off == inner_nh && proto == inner_proto;
+	return virtio_net_udp_tnl_inner(skb, outer_th, &off, &proto) > 0 &&
+	       off == inner_nh && proto == inner_proto;
 }
 
 /* Fill in the outer UDP checksum of a tunnel packet that is not GSO.
@@ -1078,8 +1077,9 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 
 	/* NEEDS_CSUM is set, so this is CHECKSUM_PARTIAL. */
 	if (unlikely(!virtio_net_hdr_validate_disabled(skb) &&
-		     (!virtio_net_tnl_inner_nh_ok(skb, outer_th, inner_nh,
-						 inner_proto) ||
+		     ((!skb_is_gso(skb) &&
+		       !virtio_net_tnl_inner_nh_ok(skb, outer_th, inner_nh,
+						   inner_proto)) ||
 		      !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
 							    inner_nh,
 							    inner_proto)))) {
