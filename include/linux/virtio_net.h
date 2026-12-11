@@ -582,8 +582,8 @@ static inline bool
 virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 			   u8 hdr_gso_type)
 {
-	unsigned int thoff, inner, end;
-	int nhoff, ip_proto;
+	unsigned int thoff, inner, end, min_end = skb->len;
+	int nhoff, ip_proto, depth;
 	__be16 proto;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
@@ -608,21 +608,31 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	/* A guest without tunnel offload, but with NETIF_F_HW_CSUM, leaves
 	 * the inner checksum of IPIP, GRE or UDP tunnel packets partial:
 	 * csum_start is at the inner transport header, behind the outer
-	 * one.  That is not a mismatch, so look one encapsulation deep.
+	 * one.  That is not a mismatch, so look inside, and inside that
+	 * once more: a tunnel in a GENEVE tunnel with the GRO hint is
+	 * merged by GRO only while its inner checksum is still partial.
 	 * Not for GSO, where segmentation would need the tunnel GSO type.
 	 */
-	if ((hdr_gso_type & ~VIRTIO_NET_HDR_GSO_ECN) != VIRTIO_NET_HDR_GSO_NONE ||
-	    !virtio_net_encap_inner(skb, thoff, ip_proto, &inner, &proto,
-				    &end) ||
-	    !virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, inner,
-						  proto))
+	if ((hdr_gso_type & ~VIRTIO_NET_HDR_GSO_ECN) != VIRTIO_NET_HDR_GSO_NONE)
 		return false;
 
-	/* The checksum field is in the inner packet the outer headers
-	 * describe, not behind it.
-	 */
-	return skb_checksum_start_offset(skb) + skb->csum_offset +
-	       sizeof(__sum16) <= end;
+	for (depth = 0; depth < VIRTIO_NET_ENCAP_MAX_DEPTH; depth++) {
+		if (!virtio_net_encap_inner(skb, thoff, ip_proto, &inner,
+					    &proto, &end) ||
+		    !virtio_net_l4_start(skb, inner, proto, &thoff, &ip_proto))
+			return false;
+		min_end = min(min_end, end);
+		if (skb_checksum_start_offset(skb) > thoff)
+			continue;
+		/* The checksum field is in the inner packet the outer
+		 * headers describe, not behind it.
+		 */
+		return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto,
+						     thoff, ip_proto) &&
+		       skb_checksum_start_offset(skb) + skb->csum_offset +
+		       sizeof(__sum16) <= min_end;
+	}
+	return false;
 }
 
 /*
