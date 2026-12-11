@@ -15,6 +15,7 @@
 #include "vfs.h"
 #include "filecache.h"
 #include "trace.h"
+#include "netns.h"
 
 #define NFSDDBG_FACILITY		NFSDDBG_PROC
 
@@ -104,6 +105,90 @@ out:
 }
 
 /*
+ * An EXCLUSIVE CREATE carries no attributes; the server keeps the verifier
+ * where they would go, and the client must follow it with a SETATTR (RFC
+ * 1813 3.3.8).  The file is created with mode 0, and where the ACL it
+ * inherits keeps the mode from its owner (OWNER_RIGHTS@), that SETATTR
+ * failed: open(2) with O_EXCL got EPERM and left a file of mode 0 behind.
+ * NFSv3 has no open to mark as nfsd4_excl_create_setattr() does, so the
+ * file handle and the creator are noted here for NFSD3_EXCL_SECS, and the
+ * first SETATTR of the mode by the creator, who has to be the owner, is let
+ * through.  A note pushed out by newer ones, out of time, or lost when the
+ * server stopped leaves the SETATTR to be checked as any other.
+ */
+#define NFSD3_EXCL_SECS	60
+
+static void nfsd3_excl_created(struct svc_rqst *rqstp,
+			       const struct svc_fh *fhp)
+{
+	struct nfsd_net *nn = net_generic(SVC_NET(rqstp), nfsd_net_id);
+	const struct knfsd_fh *fh = &fhp->fh_handle;
+	struct nfsd3_excl *e, *use = NULL;
+	int i;
+
+	if (fh->fh_size > NFS3_FHSIZE)
+		return;
+	spin_lock(&nn->v3excl_lock);
+	for (i = 0; i < NFSD3_EXCL_MAX; i++) {
+		e = &nn->v3excl[i];
+		if (e->ne_used && time_before(jiffies, e->ne_expiry) &&
+		    (e->ne_fhlen != fh->fh_size ||
+		     memcmp(e->ne_fh, fh->fh_raw, fh->fh_size))) {
+			/* The oldest goes when all are in use. */
+			if (!use || time_before(e->ne_expiry, use->ne_expiry))
+				use = e;
+			continue;
+		}
+		/* Free, out of time, or this file again. */
+		use = e;
+		break;
+	}
+	use->ne_used = true;
+	use->ne_expiry = jiffies + NFSD3_EXCL_SECS * HZ;
+	use->ne_uid = current_fsuid();
+	use->ne_fhlen = fh->fh_size;
+	memcpy(use->ne_fh, fh->fh_raw, fh->fh_size);
+	spin_unlock(&nn->v3excl_lock);
+}
+
+static bool nfsd3_excl_setattr(struct svc_rqst *rqstp,
+			       const struct svc_fh *fhp)
+{
+	struct nfsd_net *nn = net_generic(SVC_NET(rqstp), nfsd_net_id);
+	const struct knfsd_fh *fh = &fhp->fh_handle;
+	struct nfsd3_excl *e;
+	bool ret = false;
+	int i;
+
+	spin_lock(&nn->v3excl_lock);
+	for (i = 0; i < NFSD3_EXCL_MAX; i++) {
+		e = &nn->v3excl[i];
+		if (!e->ne_used || e->ne_fhlen != fh->fh_size ||
+		    memcmp(e->ne_fh, fh->fh_raw, fh->fh_size))
+			continue;
+		if (time_before(jiffies, e->ne_expiry) &&
+		    uid_eq(e->ne_uid, current_fsuid())) {
+			e->ne_used = false;
+			ret = true;
+		}
+		break;
+	}
+	spin_unlock(&nn->v3excl_lock);
+	return ret;
+}
+
+/**
+ * nfsd3_excl_clear - forget the EXCLUSIVE creates when the server stops
+ * @nn: the server's net namespace
+ */
+void nfsd3_excl_clear(struct nfsd_net *nn)
+{
+	spin_lock(&nn->v3excl_lock);
+	memset(nn->v3excl, 0, sizeof(nn->v3excl));
+	spin_unlock(&nn->v3excl_lock);
+}
+
+/*
  * Set a file's attributes
  */
 static __be32
@@ -126,6 +211,13 @@ nfsd3_proc_setattr(struct svc_rqst *rqstp)
 	}
 	if (argp->check_guard)
 		guardtime = &argp->guardtime;
+	/* The mode after an EXCLUSIVE create; see nfsd3_excl_created(). */
+	if ((argp->attrs.ia_valid & ATTR_MODE) &&
+	    !(argp->attrs.ia_valid & (ATTR_UID | ATTR_GID)) &&
+	    fh_verify(rqstp, &resp->fh, 0, NFSD_MAY_NOP) == nfs_ok &&
+	    uid_eq(d_inode(resp->fh.fh_dentry)->i_uid, current_fsuid()) &&
+	    nfsd3_excl_setattr(rqstp, &resp->fh))
+		attrs.na_excl_create = true;
 	resp->status = nfsd_setattr(rqstp, &resp->fh, &attrs, guardtime);
 out:
 	resp->status = nfsd3_map_status(resp->status);
@@ -387,6 +479,12 @@ nfsd3_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 
 set_attr:
 	status = nfsd_create_setattr(rqstp, fhp, resfhp, &attrs);
+	/*
+	 * An EXCLUSIVE create comes here only when it made the file; one that
+	 * found it with the same verifier could be sent again for another turn.
+	 */
+	if (status == nfs_ok && argp->createmode == NFS3_CREATE_EXCLUSIVE)
+		nfsd3_excl_created(rqstp, resfhp);
 
 out:
 	end_creating(child);

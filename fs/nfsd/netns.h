@@ -11,6 +11,7 @@
 #include <net/net_namespace.h>
 #include <net/netns/generic.h>
 #include <linux/filelock.h>
+#include <linux/nfs3.h>
 #include <linux/nfs4.h>
 #include <linux/percpu_counter.h>
 #include <linux/percpu-refcount.h>
@@ -62,6 +63,17 @@ enum {
  * directly by RFC 8881 callback opcode (OP_CB_GETATTR..OP_CB_OFFLOAD).
  */
 #define NFSD_STATS_CB_OPS_NUM	(OP_CB_OFFLOAD + 1)
+
+/* An NFSv3 EXCLUSIVE create whose SETATTR has not come; see nfs3proc.c. */
+#define NFSD3_EXCL_MAX	64
+
+struct nfsd3_excl {
+	unsigned long	ne_expiry;
+	kuid_t		ne_uid;
+	bool		ne_used;
+	u8		ne_fhlen;
+	u8		ne_fh[NFS3_FHSIZE];
+};
 
 /*
  * Represents a nfsd "container". With respect to nfsv4 state tracking, the
@@ -252,6 +264,9 @@ struct nfsd_net {
 	siphash_key_t		*fh_key;
 
 	struct nfsd_net_cb	*nfsd_cb;
+
+	spinlock_t		v3excl_lock;	/* protects v3excl */
+	struct nfsd3_excl	v3excl[NFSD3_EXCL_MAX];
 };
 
 /* Simple check to find out if a given net was properly initialized */

@@ -428,6 +428,7 @@ static void nfsd_shutdown_net(struct net *net)
 		wait_for_completion(&nn->nfsd_net_free_done);
 	}
 
+	nfsd3_excl_clear(nn);
 	percpu_ref_exit(&nn->nfsd_net_ref);
 
 	if (test_bit(NFSD_NET_UP, &nn->flags))
