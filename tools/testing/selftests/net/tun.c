@@ -1486,10 +1486,11 @@ TEST_F(tun_vnet_csum, encap_udp_len)
 }
 
 /* The same frames with the tunnel GSO type and the tunnel offsets of
- * the virtio header.  The UDP port does not say what the tunnel is: a
- * GSO packet is taken on any port.  One too small to segment keeps its
- * request only where the tunnel header on a known port puts the inner
- * header at inner_nh_offset.
+ * the virtio header.  The UDP port does not say what the tunnel is, the
+ * tunnel header does: on any port inner_nh_offset has to be where a
+ * VXLAN or GENEVE header in front of it puts the inner packet.  A packet
+ * for which it is not is dropped if it is GSO, and has its checksum
+ * completed if it is too small to segment.
  */
 static int vnet_csum_tnl_fate(FIXTURE_DATA(tun_vnet_csum) * self,
 			      uint16_t dport, const uint8_t *tnl, int tnl_len,
@@ -1518,6 +1519,8 @@ static int vnet_csum_tnl_fate(FIXTURE_DATA(tun_vnet_csum) * self,
 
 TEST_F(tun_vnet_csum, tnl_gso_any_port)
 {
+	static const uint8_t zero[8];
+
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan,
 				     sizeof(vnet_csum_vxlan), true, 3000),
 		  VNET_CSUM_KEPT);
@@ -1530,12 +1533,30 @@ TEST_F(tun_vnet_csum, tnl_gso_any_port)
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_geneve,
 				     sizeof(vnet_csum_geneve), true, 3000),
 		  VNET_CSUM_KEPT);
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_geneve_opt,
+				     sizeof(vnet_csum_geneve_opt), true, 3000),
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_gpe,
 				     sizeof(vnet_csum_vxlan_gpe), false, 3000),
 		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4790, vnet_csum_vxlan_gpe,
 				     sizeof(vnet_csum_vxlan_gpe), false, 3000),
 		  VNET_CSUM_KEPT);
+
+	/* The GPE header says IPv4 is next, not an Ethernet frame */
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 4790, vnet_csum_vxlan_gpe,
+				     sizeof(vnet_csum_vxlan_gpe), true, 3000),
+		  -EINVAL);
+
+	/* Neither VXLAN nor GENEVE: nothing says where the inner header is */
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_oam,
+				     sizeof(vnet_csum_vxlan_oam), true, 3000),
+		  -EINVAL);
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 6081, vnet_csum_geneve_oam,
+				     sizeof(vnet_csum_geneve_oam), true, 3000),
+		  -EINVAL);
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 53, zero, sizeof(zero), true, 3000),
+		  -EINVAL);
 }
 
 TEST_F(tun_vnet_csum, tnl_not_gso)
@@ -1548,19 +1569,20 @@ TEST_F(tun_vnet_csum, tnl_not_gso)
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 6081, vnet_csum_geneve,
 				     sizeof(vnet_csum_geneve), true, 64),
 		  VNET_CSUM_KEPT);
-
-	/* Not GSO, and nothing says where the inner header is */
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 8472, vnet_csum_vxlan,
 				     sizeof(vnet_csum_vxlan), true, 64),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_geneve,
 				     sizeof(vnet_csum_geneve), true, 64),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_gpe,
 				     sizeof(vnet_csum_vxlan_gpe), false, 64),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 
-	/* A datagram to another port whose payload reads as a tunnel */
+	/* Not GSO, and nothing says where the inner header is */
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_oam,
+				     sizeof(vnet_csum_vxlan_oam), true, 64),
+		  VNET_CSUM_DONE);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 53, zero, sizeof(zero), true, 64),
 		  VNET_CSUM_DONE);
 }
