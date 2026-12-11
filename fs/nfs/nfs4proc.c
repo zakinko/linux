@@ -6324,6 +6324,16 @@ static int nfs4_proc_set_acl(struct inode *inode, const void *buf,
 			err = -EINVAL;
 			break;
 		}
+		/*
+		 * The server cannot store this ACL on this object, which is
+		 * what -EOPNOTSUPP from setxattr() means locally.  Left to
+		 * nfs4_map_errors() it becomes -EIO, and cp -p reports a
+		 * failure it would otherwise let pass.
+		 */
+		if (err == -NFS4ERR_ATTRNOTSUPP) {
+			err = -EOPNOTSUPP;
+			break;
+		}
 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
 				&exception);
 	} while (exception.retry);
