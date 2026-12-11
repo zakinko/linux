@@ -478,10 +478,14 @@ static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
 
 /* The same for a packet the sender says is a UDP tunnel (a tunnel GSO
  * type in the virtio header), on any port: the port does not say what
- * the tunnel is, the header does.  The tunnels in the tree that hand a
- * device SKB_GSO_UDP_TUNNEL are followed: VXLAN with the extensions
- * above, GENEVE, and bareudp, which puts the IP header right behind the
- * UDP header.
+ * the tunnel is, the header does.  Followed are VXLAN with the
+ * extensions above, GENEVE, and bareudp, which puts the IP header right
+ * behind the UDP header.
+ *
+ * Others in the tree hand a device SKB_GSO_UDP_TUNNEL too and are not
+ * followed: AMT, with a 2-byte header of its own, and whatever a BPF
+ * program builds with bpf_skb_adjust_room().  FOU and GUE come with a
+ * second tunnel GSO type, which the virtio header cannot carry.
  *
  * No header reads two ways.  The first byte of an IP header has the
  * version, 4 or 6, in its high nibble; a GENEVE header has 0 in its two
