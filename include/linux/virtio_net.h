@@ -1021,28 +1021,23 @@ virtio_net_ip6_final_dst(struct sk_buff *skb, unsigned int nhoff,
  * followed there fails: a GSO packet is then dropped, as segmentation
  * would go by the claim.
  *
- * The inner packet can be a tunnel itself, with inner_nh_offset at the
- * innermost network header; the stack then segments it as one tunnel
- * with a long header.
+ * So does a tunnel in the tunnel with inner_nh_offset at the innermost
+ * network header.  __skb_udp_tunnel_segment() takes everything from the
+ * outer UDP header to there for one tunnel header, copies it in front
+ * of every segment and sets the length in the outer UDP header alone.
+ * The IP and UDP headers of the tunnel in between keep the lengths of
+ * the unsegmented packet, and no receiver takes such a segment.
  */
 static inline bool
 virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 			   unsigned int inner_nh, __be16 inner_proto)
 {
-	unsigned int th = outer_th, off;
-	int depth, ip_proto;
+	unsigned int off;
 	__be16 proto;
 
-	for (depth = 0; depth < VIRTIO_NET_ENCAP_MAX_DEPTH; depth++) {
-		if (!virtio_net_udp_tnl_hdr_inner(skb, th, &off, &proto, true))
-			return false;
-		if (off >= inner_nh)
-			return off == inner_nh && proto == inner_proto;
-		if (!virtio_net_l4_start(skb, off, proto, &th, &ip_proto) ||
-		    ip_proto != IPPROTO_UDP)
-			return false;
-	}
-	return false;
+	return virtio_net_udp_tnl_hdr_inner(skb, outer_th, &off, &proto,
+					    true) &&
+	       off == inner_nh && proto == inner_proto;
 }
 
 /* Fill in the outer UDP checksum of a tunnel packet that is not GSO.
