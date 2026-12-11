@@ -29,8 +29,8 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %cd %s'
           if [ ${{ matrix.tree }} = patched ]; then
-            patch -p1 --dry-run < ci/.github/verify-word2/0001.patch
-            patch -p1 < ci/.github/verify-word2/0001.patch
+            patch -f -p1 --dry-run -i ci/.github/verify-word2/0001.patch </dev/null
+            patch -f -p1 -i ci/.github/verify-word2/0001.patch </dev/null
           fi
           git diff --stat
       - name: Install packages
