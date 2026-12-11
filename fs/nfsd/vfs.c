@@ -3039,8 +3039,16 @@ nfsd_permission(struct svc_cred *cred, struct svc_export *exp,
 	 * ftruncate on an open file descriptor on a file with perm 000.
 	 * We must trust the client to do permission checking - using "ACCESS"
 	 * with NFSv3.
+	 *
+	 * The pass is taken on trust: an NFSv3 READ or WRITE, or an NFSv4 one
+	 * under a special stateid, reaches here with no open behind it, so a
+	 * client that skips ACCESS gets whatever the owner could have opened
+	 * the file for under a mode it can always change back.  A filesystem
+	 * whose permissions do not follow from the mode, so that the owner
+	 * cannot give itself the access back, says so and is asked instead.
 	 */
 	if ((acc & NFSD_MAY_OWNER_OVERRIDE) &&
+	    exportfs_owner_override(inode->i_sb->s_export_op) &&
 	    uid_eq(inode->i_uid, current_fsuid()))
 		return 0;
 

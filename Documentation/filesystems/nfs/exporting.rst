@@ -207,6 +207,17 @@ following flags are defined:
     way should set EXPORT_OP_FLUSH_ON_CLOSE so that NFSD knows to skip
     waiting for writeback when closing such files.
 
+  EXPORT_OP_NO_OWNER_OVERRIDE - Owner gets no pass on open-time checks
+    NFSD lets the owner of a file read and write it, and truncate it,
+    even when the permission check would refuse, so that a client can
+    go on using a file it opened before a chmod(2) took the access
+    away. NFSv3 has no open, so the pass is given to any request from
+    the owner. On a filesystem where the owner cannot grant itself the
+    access back, such as one whose access is decided by an ACL that
+    the owner may not change, that pass is access the owner was never
+    given. Such an export sets EXPORT_OP_NO_OWNER_OVERRIDE, and NFSD
+    then asks the filesystem for the owner as for everyone else.
+
 Signed Filehandles
 ------------------
 
