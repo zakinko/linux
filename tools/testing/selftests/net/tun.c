@@ -1426,17 +1426,19 @@ TEST_F(tun_vnet_csum, encap_vxlan)
 				       sizeof(vnet_csum_vxlan), true, 0),
 		  VNET_CSUM_KEPT);
 
-	/* The port Linux used before 4789 was assigned: not known */
+	/* The port Linux used before 4789 was assigned: the header says
+	 * what the tunnel is, not the port.
+	 */
 	EXPECT_EQ(vnet_csum_encap_fate(self, 8472, vnet_csum_vxlan,
 				       sizeof(vnet_csum_vxlan), true, 0),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 
-	/* Anything but the I flag is an extension, or not VXLAN: VXLAN-GPE
-	 * carries an IPv4 packet with no Ethernet header behind this one.
+	/* VXLAN-GPE carries an IPv4 packet with no Ethernet header behind
+	 * this one.  With any other flag it is not a header to follow.
 	 */
 	EXPECT_EQ(vnet_csum_encap_fate(self, 4789, vnet_csum_vxlan_gpe,
 				       sizeof(vnet_csum_vxlan_gpe), false, 0),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_encap_fate(self, 4789, vnet_csum_vxlan_gpe,
 				       sizeof(vnet_csum_vxlan_gpe), true, 0),
 		  VNET_CSUM_DONE);
@@ -1462,10 +1464,10 @@ TEST_F(tun_vnet_csum, encap_geneve)
 				       sizeof(vnet_csum_geneve_oam), true, 0),
 		  VNET_CSUM_DONE);
 
-	/* GENEVE on the VXLAN port is read as VXLAN, and is not VXLAN */
+	/* GENEVE on the VXLAN port is GENEVE */
 	EXPECT_EQ(vnet_csum_encap_fate(self, 4789, vnet_csum_geneve,
 				       sizeof(vnet_csum_geneve), true, 0),
-		  VNET_CSUM_DONE);
+		  VNET_CSUM_KEPT);
 }
 
 TEST_F(tun_vnet_csum, encap_udp_len)

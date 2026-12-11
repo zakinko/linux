@@ -442,45 +442,12 @@ static inline bool virtio_net_geneve_inner(struct sk_buff *skb,
 }
 
 /* Where does the tunnel header behind the UDP header at @th put the
- * inner network header?  Only the IANA ports of VXLAN and GENEVE are
- * known.  Returns 1 with *@off and *@proto set, 0 for another port,
- * -EINVAL if the tunnel header is truncated or not one that is followed
- * here.
- */
-static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
-					   unsigned int th, unsigned int *off,
-					   __be16 *proto)
-{
-	const struct udphdr *uh;
-
-	*off = th + sizeof(*uh);
-	if (!pskb_may_pull(skb, *off))
-		return -EINVAL;
-	uh = (const void *)(skb->data + th);
-
-	switch (ntohs(uh->dest)) {
-	case IANA_VXLAN_UDP_PORT:
-		if (!virtio_net_vxlan_inner(skb, off, proto, false))
-			return -EINVAL;
-		break;
-	case GENEVE_UDP_PORT:
-		if (!virtio_net_geneve_inner(skb, off, proto))
-			return -EINVAL;
-		break;
-	default:
-		return 0;
-	}
-
-	if (*proto == htons(ETH_P_TEB) && !virtio_net_skip_teb(skb, off, proto))
-		return -EINVAL;
-	return 1;
-}
-
-/* The same for a packet the sender says is a UDP tunnel (a tunnel GSO
- * type in the virtio header), on any port: the port does not say what
- * the tunnel is, the header does.  Followed are VXLAN with the
- * extensions above, GENEVE, and bareudp, which puts the IP header right
- * behind the UDP header.
+ * inner network header?  The port does not say what the tunnel is, the
+ * header does.  Followed are VXLAN with the extensions above, GENEVE,
+ * and with @bare bareudp, which puts the IP header right behind the UDP
+ * header.  That last one is for a packet the sender says is a UDP
+ * tunnel, with a tunnel GSO type in the virtio header: one nibble is
+ * not much to tell a tunnel by.
  *
  * Others in the tree hand a device SKB_GSO_UDP_TUNNEL too and are not
  * followed: AMT, with a 2-byte header of its own, and whatever a BPF
@@ -499,7 +466,7 @@ static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
 static inline bool virtio_net_udp_tnl_hdr_inner(struct sk_buff *skb,
 						unsigned int th,
 						unsigned int *off,
-						__be16 *proto)
+						__be16 *proto, bool bare)
 {
 	*off = th + sizeof(struct udphdr);
 	if (!pskb_may_pull(skb, *off + 1))
@@ -508,10 +475,10 @@ static inline bool virtio_net_udp_tnl_hdr_inner(struct sk_buff *skb,
 	switch (skb->data[*off] >> 4) {
 	case 4:
 		*proto = htons(ETH_P_IP);
-		return true;
+		return bare;
 	case 6:
 		*proto = htons(ETH_P_IPV6);
-		return true;
+		return bare;
 	}
 
 	if (!virtio_net_vxlan_inner(skb, off, proto, true) &&
@@ -523,7 +490,7 @@ static inline bool virtio_net_udp_tnl_hdr_inner(struct sk_buff *skb,
 }
 
 /* Where is the inner network header of an IPIP, IPv6-in-IP, GRE, or
- * VXLAN or GENEVE (IANA port) packet whose transport header is at
+ * VXLAN or GENEVE (on any port) packet whose transport header is at
  * @th?  Each is worked out from the headers in the packet, not from
  * anything the sender claims.
  */
@@ -565,7 +532,7 @@ static inline bool virtio_net_encap_inner(struct sk_buff *skb,
 			return virtio_net_skip_teb(skb, off, proto);
 		return true;
 	case IPPROTO_UDP:
-		if (virtio_net_udp_tnl_inner(skb, th, off, proto) <= 0)
+		if (!virtio_net_udp_tnl_hdr_inner(skb, th, off, proto, false))
 			return false;
 		/* The length is from the frame: the datagram can end
 		 * before the frame does, and what is behind it is not
@@ -1067,7 +1034,7 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 	__be16 proto;
 
 	for (depth = 0; depth < VIRTIO_NET_ENCAP_MAX_DEPTH; depth++) {
-		if (!virtio_net_udp_tnl_hdr_inner(skb, th, &off, &proto))
+		if (!virtio_net_udp_tnl_hdr_inner(skb, th, &off, &proto, true))
 			return false;
 		if (off >= inner_nh)
 			return off == inner_nh && proto == inner_proto;
