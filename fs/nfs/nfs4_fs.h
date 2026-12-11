@@ -384,6 +384,7 @@ extern int nfs4_find_root_sec(struct nfs_server *server, struct nfs_fh *fhandle,
 
 extern int nfs41_sequence_done(struct rpc_task *, struct nfs4_sequence_res *);
 extern int nfs4_proc_create_session(struct nfs_client *, const struct cred *);
+void nfs4_proc_client_caps(struct nfs_client *clp, const struct cred *cred);
 extern int nfs4_proc_destroy_session(struct nfs4_session *, const struct cred *);
 extern int nfs4_proc_layoutcommit(struct nfs4_layoutcommit_data *data,
 				  bool sync);
@@ -561,9 +562,13 @@ extern bool recover_lost_locks;
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
 extern unsigned int nfs4_exchid_extwho;
 extern unsigned int nfs4_acl_choice_attr;
+extern unsigned int nfs4_clientcaps_op;
+extern unsigned int nfs4_clientcaps;
 #else
 #define nfs4_exchid_extwho	0U
 #define nfs4_acl_choice_attr	0U
+#define nfs4_clientcaps_op	0U
+#define nfs4_clientcaps		0U
 #endif
 extern short nfs_delay_retrans;
 

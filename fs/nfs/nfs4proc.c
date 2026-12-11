@@ -9411,6 +9411,98 @@ out:
 	return ret;
 }
 
+struct nfs4_client_caps_data {
+	struct nfs4_client_caps_args *args;
+	struct nfs4_client_caps_res *res;
+	struct nfs_client *clp;
+};
+
+static void nfs4_client_caps_prepare(struct rpc_task *task, void *calldata)
+{
+	struct nfs4_client_caps_data *data = calldata;
+
+	/* Sent while a session is being set up: no recovery from here. */
+	nfs4_setup_sequence(data->clp, &data->args->seq_args,
+			    &data->res->seq_res, task);
+}
+
+static void nfs4_client_caps_done(struct rpc_task *task, void *calldata)
+{
+	struct nfs4_client_caps_data *data = calldata;
+
+	if (!nfs4_sequence_done(task, &data->res->seq_res))
+		return;
+	switch (task->tk_status) {
+	case -NFS4ERR_DELAY:
+		rpc_delay(task, NFS4_POLL_RETRY_MIN);
+		task->tk_status = 0;
+		fallthrough;
+	case -NFS4ERR_RETRY_UNCACHED_REP:
+		rpc_restart_call_prepare(task);
+		return;
+	}
+}
+
+static const struct rpc_call_ops nfs4_client_caps_ops = {
+	.rpc_call_prepare = nfs4_client_caps_prepare,
+	.rpc_call_done = nfs4_client_caps_done,
+};
+
+/**
+ * nfs4_proc_client_caps - tell the server what this client knows
+ * @clp: the client, with a session just made
+ * @cred: its credential
+ *
+ * CLIENT_CAPS lists the NFS4_CC4_ bits of nfs4_clientcaps, in an operation
+ * of the number nfs4_clientcaps_op, and the server answers with what it
+ * applies to the client ID.  A server that does not know the operation
+ * (NFS4ERR_OP_ILLEGAL, RFC 8178 4.4.3), or does not take it, leaves the
+ * client as it was.  Every session made asks again, since a new client ID
+ * starts with nothing.
+ */
+void nfs4_proc_client_caps(struct nfs_client *clp, const struct cred *cred)
+{
+	u32 op = READ_ONCE(nfs4_clientcaps_op);
+	struct nfs4_client_caps_args args = {
+		.op = op,
+		.caps = READ_ONCE(nfs4_clientcaps),
+	};
+	struct nfs4_client_caps_res res = {
+		.op = op,
+	};
+	struct nfs4_client_caps_data data = {
+		.args = &args,
+		.res = &res,
+		.clp = clp,
+	};
+	struct rpc_message msg = {
+		.rpc_proc = &nfs4_procedures[NFSPROC4_CLNT_CLIENT_CAPS],
+		.rpc_argp = &args,
+		.rpc_resp = &res,
+		.rpc_cred = cred,
+	};
+	struct rpc_task_setup task_setup = {
+		.rpc_client = clp->cl_rpcclient,
+		.rpc_message = &msg,
+		.callback_ops = &nfs4_client_caps_ops,
+		.callback_data = &data,
+		.flags = RPC_TASK_TIMEOUT,
+	};
+	int status;
+
+	if (!op || clp->cl_mvops->minor_version == 0)
+		return;
+	nfs4_init_sequence(clp, &args.seq_args, &res.seq_res, 0, 1);
+	status = nfs4_call_sync_custom(&task_setup);
+	dprintk("NFS: CLIENT_CAPS %u: status %d, nfsstat %u, caps 0x%x\n",
+		op, status, res.status, res.caps);
+	if (status || res.status != NFS4_OK)
+		return;
+	/* As the flag of EXCHANGE_ID would: the server shows every who. */
+	if ((res.caps & NFS4_CC4_EXTWHO) == NFS4_CC4_EXTWHO)
+		set_bit(NFS_CS_EXTWHO, &clp->cl_flags);
+}
+
 struct nfs4_get_lease_time_data {
 	struct nfs4_get_lease_time_args *args;
 	struct nfs4_get_lease_time_res *res;

@@ -874,6 +874,12 @@ static int decode_layoutget(struct xdr_stream *xdr, struct rpc_rqst *req,
 #define NFS4_dec_reclaim_complete_sz	(compound_decode_hdr_maxsz + \
 					 decode_sequence_maxsz + \
 					 decode_reclaim_complete_maxsz)
+#define NFS4_enc_client_caps_sz	(compound_encode_hdr_maxsz + \
+					 encode_sequence_maxsz + \
+					 op_encode_hdr_maxsz + 2)
+#define NFS4_dec_client_caps_sz	(compound_decode_hdr_maxsz + \
+					 decode_sequence_maxsz + \
+					 op_decode_hdr_maxsz + 1 + 3)
 #define NFS4_enc_getdeviceinfo_sz (compound_encode_hdr_maxsz +    \
 				encode_sequence_maxsz +\
 				encode_getdeviceinfo_maxsz)
@@ -3077,6 +3083,27 @@ static void nfs4_xdr_enc_reclaim_complete(struct rpc_rqst *req,
 	encode_compound_hdr(xdr, req, &hdr);
 	encode_sequence(xdr, &args->seq_args, &hdr);
 	encode_reclaim_complete(xdr, args, &hdr);
+	encode_nops(&hdr);
+}
+
+/*
+ * a CLIENT_CAPS request: SEQUENCE, then the operation of the number the
+ * client was told, with a bitmap4 of one word.
+ */
+static void nfs4_xdr_enc_client_caps(struct rpc_rqst *req,
+				     struct xdr_stream *xdr,
+				     const void *data)
+{
+	const struct nfs4_client_caps_args *args = data;
+	struct compound_hdr hdr = {
+		.minorversion = nfs4_xdr_minorversion(&args->seq_args)
+	};
+
+	encode_compound_hdr(xdr, req, &hdr);
+	encode_sequence(xdr, &args->seq_args, &hdr);
+	encode_op_hdr(xdr, args->op, op_decode_hdr_maxsz + 1 + 3, &hdr);
+	encode_uint32(xdr, 1);
+	encode_uint32(xdr, args->caps);
 	encode_nops(&hdr);
 }
 
@@ -7464,6 +7491,43 @@ static int nfs4_xdr_dec_reclaim_complete(struct rpc_rqst *rqstp,
 }
 
 /*
+ * Decode CLIENT_CAPS response.  A server that does not know the operation
+ * answers it as OP_ILLEGAL (RFC 8178 4.4.3), which is not an error here:
+ * res->status carries what it said.
+ */
+static int nfs4_xdr_dec_client_caps(struct rpc_rqst *rqstp,
+				    struct xdr_stream *xdr,
+				    void *data)
+{
+	struct nfs4_client_caps_res *res = data;
+	struct compound_hdr hdr;
+	u32 opnum, bitmap[3];
+	ssize_t n;
+	int status;
+
+	status = decode_compound_hdr(xdr, &hdr);
+	if (status)
+		return status;
+	status = decode_sequence(xdr, &res->seq_res, rqstp);
+	if (status)
+		return status;
+	if (xdr_stream_decode_u32(xdr, &opnum) < 0 ||
+	    xdr_stream_decode_u32(xdr, &res->status) < 0)
+		return -EIO;
+	if (opnum != res->op && opnum != OP_ILLEGAL)
+		return -EREMOTEIO;
+	res->caps = 0;
+	if (res->status != NFS4_OK)
+		return 0;
+	n = xdr_stream_decode_uint32_array(xdr, bitmap, ARRAY_SIZE(bitmap));
+	if (n < 0)
+		return -EIO;
+	if (n > 0)
+		res->caps = bitmap[0];
+	return 0;
+}
+
+/*
  * Decode GETDEVINFO response
  */
 static int nfs4_xdr_dec_getdeviceinfo(struct rpc_rqst *rqstp,
@@ -7819,6 +7883,7 @@ const struct rpc_procinfo nfs4_procedures[] = {
 	PROC42(REMOVEXATTR,	enc_removexattr,	dec_removexattr),
 	PROC42(READ_PLUS,	enc_read_plus,		dec_read_plus),
 	PROC42(ZERO_RANGE,	enc_zero_range,		dec_zero_range),
+	PROC41(CLIENT_CAPS,	enc_client_caps,	dec_client_caps),
 };
 
 static unsigned int nfs_version4_counts[ARRAY_SIZE(nfs4_procedures)];

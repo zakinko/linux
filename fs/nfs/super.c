@@ -1384,6 +1384,10 @@ unsigned int nfs4_exchid_extwho;
 EXPORT_SYMBOL_GPL(nfs4_exchid_extwho);
 unsigned int nfs4_acl_choice_attr = NFS4_ACL_CHOICE_ATTR_DEFAULT;
 EXPORT_SYMBOL_GPL(nfs4_acl_choice_attr);
+unsigned int nfs4_clientcaps_op;
+EXPORT_SYMBOL_GPL(nfs4_clientcaps_op);
+unsigned int nfs4_clientcaps = NFS4_CC4_EXTWHO | BIT(NFS4_CC4_MODE_FROM_ACL);
+EXPORT_SYMBOL_GPL(nfs4_clientcaps);
 #endif
 
 EXPORT_SYMBOL_GPL(nfs_callback_nr_threads);
@@ -1470,6 +1474,32 @@ MODULE_PARM_DESC(exchid_extwho,
 module_param_named(acl_choice_attr, nfs4_acl_choice_attr, uint, 0644);
 MODULE_PARM_DESC(acl_choice_attr,
 		 "Provisional number of the NFSv4 attribute ACL_Choice, 0 for none");
+
+static int param_set_clientcaps_op(const char *val,
+				   const struct kernel_param *kp)
+{
+	u32 op;
+	int err = kstrtou32(val, 0, &op);
+
+	if (err)
+		return err;
+	if (!nfs4_clientcaps_op_valid(op))
+		return -EINVAL;
+	WRITE_ONCE(nfs4_clientcaps_op, op);
+	return 0;
+}
+
+static const struct kernel_param_ops param_ops_clientcaps_op = {
+	.set = param_set_clientcaps_op,
+	.get = param_get_uint,
+};
+module_param_cb(clientcaps_op, &param_ops_clientcaps_op, &nfs4_clientcaps_op,
+		0644);
+MODULE_PARM_DESC(clientcaps_op,
+		 "Provisional number of the NFSv4 operation CLIENT_CAPS, 0 for none");
+module_param_named(clientcaps, nfs4_clientcaps, uint, 0644);
+MODULE_PARM_DESC(clientcaps,
+		 "Bits CLIENT_CAPS says the client knows");
 #endif
 
 module_param_named(delay_retrans, nfs_delay_retrans, short, 0644);

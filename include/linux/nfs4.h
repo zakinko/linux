@@ -488,6 +488,24 @@ static inline bool exchgid4_extwho_valid(u32 flag)
 	return !flag || (is_power_of_2(flag) && !(flag & EXCHGID4_FLAG_ASSIGNED));
 }
 
+/*
+ * CLIENT_CAPS, an operation of no document: after SEQUENCE the client
+ * lists, as a bitmap4, which of the NFS4_CC4_ bits it knows, and the
+ * server answers with those it applies to the client ID.  No number has
+ * been assigned: the client is told one, 90 in the tests, and 0 sends
+ * nothing.  RFC 8881, RFC 7862 and RFC 8276 run to LAST_NFS4_OP.
+ */
+#define NFS4_CC4_OWNER_RIGHTS	0	/* OWNER_RIGHTS@ in the acl and dacl */
+#define NFS4_CC4_CREATOR_WHO	1	/* CREATOR_OWNER@ and CREATOR_GROUP@ */
+#define NFS4_CC4_MODE_FROM_ACL	2	/* the mode of draft-06 10.5 */
+#define NFS4_CC4_EXTWHO		(BIT(NFS4_CC4_OWNER_RIGHTS) | \
+				 BIT(NFS4_CC4_CREATOR_WHO))
+
+static inline bool nfs4_clientcaps_op_valid(u32 op)
+{
+	return !op || (op > LAST_NFS4_OP && op != OP_ILLEGAL);
+}
+
 /* MDS threshold bitmap bits */
 #define THRESHOLD_RD                    (1UL << 0)
 #define THRESHOLD_WR                    (1UL << 1)
@@ -618,6 +636,8 @@ enum {
 	NFSPROC4_CLNT_REMOVEXATTR,
 	NFSPROC4_CLNT_READ_PLUS,
 	NFSPROC4_CLNT_OFFLOAD_STATUS,
+
+	NFSPROC4_CLNT_CLIENT_CAPS,
 };
 
 /* nfs41 types */

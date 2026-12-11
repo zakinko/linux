@@ -226,6 +226,19 @@ struct nfs4_sequence_res {
 	u32			sr_target_highest_slotid;
 };
 
+struct nfs4_client_caps_args {
+	struct nfs4_sequence_args	seq_args;
+	u32				op;
+	u32				caps;
+};
+
+struct nfs4_client_caps_res {
+	struct nfs4_sequence_res	seq_res;
+	u32				op;	/* as sent */
+	u32				status;	/* nfsstat4 */
+	u32				caps;
+};
+
 struct nfs4_get_lease_time_args {
 	struct nfs4_sequence_args	la_seq_args;
 };

@@ -285,6 +285,7 @@ do_confirm:
 	if (!(clp->cl_exchange_flags & EXCHGID4_FLAG_CONFIRMED_R))
 		nfs4_state_start_reclaim_reboot(clp);
 	nfs41_finish_session_reset(clp);
+	nfs4_proc_client_caps(clp, cred);
 	nfs_mark_client_ready(clp, NFS_CS_READY);
 out:
 	return status;
@@ -2518,6 +2519,7 @@ static int nfs4_reset_session(struct nfs_client *clp)
 		goto out;
 	}
 	nfs41_finish_session_reset(clp);
+	nfs4_proc_client_caps(clp, cred);
 	dprintk("%s: session reset was successful for server %s!\n",
 			__func__, clp->cl_hostname);
 out:
