@@ -1,0 +1,66 @@
+name: verify-word2
+
+# Mainline nfsd, as it is and with the patch: VERIFY of word 2 attributes.
+on:
+  push:
+    branches: [upstream-verify-word2]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [stock, patched]
+    name: ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - name: Fetch mainline
+        run: |
+          git init -q .
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git b3b75d4f18c4fe2f2be3cb718095483d46330808
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %cd %s'
+          if [ ${{ matrix.tree }} = patched ]; then
+            patch -p1 --dry-run < ci/.github/verify-word2/0001.patch
+            patch -p1 < ci/.github/verify-word2/0001.patch
+          fi
+          git diff --stat
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves \
+            python3-pip qemu-system-x86 nfs-kernel-server rpcbind \
+            python3-ply swig python3-dev python3-setuptools python3-gssapi libkrb5-dev
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+      - name: Build
+        run: |
+          vng --kconfig --configitem CONFIG_NFSD=y --configitem CONFIG_NFSD_V4=y \
+            --configitem CONFIG_TMPFS=y --configitem CONFIG_TMPFS_XATTR=y
+          make -s olddefconfig
+          grep -E '^CONFIG_(NFSD|NFSD_V4|TMPFS_XATTR)=' .config
+          make -s -j$(nproc) bzImage
+      - name: pynfs
+        run: |
+          git clone -q --depth 1 git://git.linux-nfs.org/projects/cdmackay/pynfs.git .pynfs
+          git -C .pynfs log -1 --format='%H %cd'
+          cp ci/.github/verify-word2/st_verify_word2.py .pynfs/nfs4.1/server41tests/
+          sed -i 's/"st_xattr.py",/"st_xattr.py",\n           "st_verify_word2.py",/' .pynfs/nfs4.1/server41tests/__init__.py
+          (cd .pynfs && ./setup.py build) | tail -2
+      - name: Test
+        run: |
+          vng --run . --user root --cpus 2 --memory 2G --rwdir /tmp \
+            --exec "sh ci/.github/verify-word2/run.sh" 2>&1 | tee $RUNNER_TEMP/${{ matrix.tree }}.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.tree }}
+          path: ${{ runner.temp }}/${{ matrix.tree }}.log
