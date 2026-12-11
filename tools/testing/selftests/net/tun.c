@@ -1154,6 +1154,29 @@ XFAIL_ADD(tun_vnet_udptnl, 6in6_over_maxbytes, recv_gso_packet);
 #define VNET_CSUM_SPORT 40000
 #define VNET_CSUM_MAX_FRAME 4096
 
+static int dev_set_up(const char *dev, bool up)
+{
+	struct ifreq ifr = { 0 };
+	int sk, ret;
+
+	sk = socket(PF_INET, SOCK_DGRAM, 0);
+	if (sk < 0)
+		return -1;
+
+	strcpy(ifr.ifr_name, dev);
+	ret = ioctl(sk, SIOCGIFFLAGS, &ifr);
+	if (!ret) {
+		if (up)
+			ifr.ifr_flags |= IFF_UP;
+		else
+			ifr.ifr_flags &= ~IFF_UP;
+		ret = ioctl(sk, SIOCSIFFLAGS, &ifr);
+	}
+	close(sk);
+
+	return ret;
+}
+
 static int vnet_csum_psock(const char *ifname)
 {
 	struct sockaddr_ll sll = {
@@ -1626,6 +1649,132 @@ TEST_F(tun_vnet_nsh, tcp_gso)
 	EXPECT_EQ(vnet_csum_fate(self->fd, self->psock, &pi, &vh, sizeof(vh),
 				 frame, len),
 		  -EINVAL);
+}
+
+/* A packet socket on teql0.  The device has no header_ops and a
+ * hard_header_len of LL_MAX_HEADER: a frame shorter than that plus 40
+ * bytes is sent with its network header at 0, while the slave reads it
+ * from its own link layer header on.  The checksum request of such a
+ * frame is not one to keep, and has to be completed before anything
+ * looks at the frame.
+ *
+ * teql0 has no checksum offload, so its transmit path completes what is
+ * still asked for: the slave cannot tell.  The egress hook of teql0 can.
+ * A filter there drops the frames whose checksum field still holds what
+ * the sender put in it, and the test looks for the frame on the slave, a
+ * tap that is read from its file descriptor.
+ */
+#define VNET_TEQL_CSUM_SEED 0xbeef
+
+FIXTURE(tun_vnet_teql)
+{
+	char ifname[IFNAMSIZ];
+	int fd;
+	int psock;
+};
+
+FIXTURE_SETUP(tun_vnet_teql)
+{
+	struct sockaddr_ll sll = {
+		.sll_family = AF_PACKET,
+		.sll_protocol = htons(ETH_P_IP),
+	};
+	int flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR;
+	int one = 1;
+
+	self->fd = -1;
+	self->psock = -1;
+
+	/* teql0 is in the initial network namespace only */
+	sll.sll_ifindex = if_nametoindex("teql0");
+	if (!sll.sll_ifindex)
+		SKIP(return, "No teql0 device (CONFIG_NET_SCH_TEQL)");
+
+	memset(self->ifname, 0, sizeof(self->ifname));
+	self->fd = tun_open(self->ifname, flags, 0, 0, NULL);
+	ASSERT_GE(self->fd, 0);
+	ASSERT_EQ(fcntl(self->fd, F_SETFL, O_NONBLOCK), 0);
+
+	ASSERT_EQ(tc_qdisc_add(self->ifname, "teql0", TC_H_ROOT, 0), 0);
+	ASSERT_EQ(tc_qdisc_add("teql0", "clsact", TC_H_CLSACT,
+			       TC_H_MAKE(TC_H_CLSACT, 0)), 0);
+	ASSERT_EQ(tc_egress_drop_u16("teql0", sizeof(struct iphdr) +
+				     offsetof(struct tcphdr, check),
+				     VNET_TEQL_CSUM_SEED), 0);
+	ASSERT_EQ(dev_set_up("teql0", true), 0);
+
+	self->psock = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IP));
+	ASSERT_GE(self->psock, 0);
+	ASSERT_EQ(setsockopt(self->psock, SOL_PACKET, PACKET_VNET_HDR, &one,
+			     sizeof(one)), 0);
+	ASSERT_EQ(bind(self->psock, (struct sockaddr *)&sll, sizeof(sll)), 0);
+}
+
+FIXTURE_TEARDOWN(tun_vnet_teql)
+{
+	if (self->psock >= 0)
+		close(self->psock);
+	if (self->fd >= 0) {
+		dev_set_up("teql0", false);
+		tc_qdisc_del("teql0", TC_H_CLSACT, TC_H_MAKE(TC_H_CLSACT, 0));
+		close(self->fd);
+	}
+}
+
+/* Send @len bytes that start with IPv4 and TCP through teql0, asking for
+ * the TCP checksum.  Returns 1 if the frame reached the slave, 0 if not,
+ * or the negative errno of the send: ENOBUFS is how the socket reports
+ * the drop at the egress hook.
+ */
+static int vnet_teql_send(FIXTURE_DATA(tun_vnet_teql) * self, int len)
+{
+	uint8_t pkt[sizeof(struct virtio_net_hdr) + VNET_CSUM_MAX_FRAME];
+	uint8_t rcv[sizeof(struct virtio_net_hdr) + VNET_CSUM_MAX_FRAME];
+	struct virtio_net_hdr *vh = (void *)pkt;
+	uint8_t *frame = pkt + sizeof(*vh);
+	struct tcphdr *tcph;
+	int payload_len, ret, i;
+
+	payload_len = len - sizeof(struct iphdr) - sizeof(struct tcphdr);
+	memset(pkt, 0, sizeof(pkt));
+	build_tcpv4_csum_packet(frame, payload_len);
+	tcph = (void *)(frame + sizeof(struct iphdr));
+	tcph->check = htons(VNET_TEQL_CSUM_SEED);
+	vh->flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+	vh->csum_start = sizeof(struct iphdr);
+	vh->csum_offset = offsetof(struct tcphdr, check);
+
+	if (send(self->psock, pkt, sizeof(*vh) + len, 0) < 0)
+		return -errno;
+
+	for (i = 0; i < MAX_RETRIES; i++) {
+		ret = read(self->fd, rcv, sizeof(rcv));
+		if (ret < 0) {
+			if (errno != EAGAIN)
+				return -errno;
+			usleep(TIMEOUT_USEC / 10);
+			continue;
+		}
+		if (ret == sizeof(*vh) + len &&
+		    !memcmp(rcv + sizeof(*vh), frame, sizeof(struct iphdr)))
+			return 1;
+	}
+
+	return 0;
+}
+
+TEST_F(tun_vnet_teql, short_frame)
+{
+	int hlen = sizeof(struct iphdr) + sizeof(struct tcphdr);
+
+	/* Below hard_header_len the socket refuses the frame: find it */
+	while (hlen < 512 && vnet_teql_send(self, hlen) == -EINVAL)
+		hlen += 4;
+	ASSERT_LT(hlen, 512);
+
+	EXPECT_EQ(vnet_teql_send(self, hlen), 1);
+	EXPECT_EQ(vnet_teql_send(self, hlen + 20), 1);
+	EXPECT_EQ(vnet_teql_send(self, hlen + 39), 1);
 }
 
 TEST_HARNESS_MAIN
