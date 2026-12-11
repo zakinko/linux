@@ -1234,7 +1234,7 @@ static int vnet_csum_fate(int fd, int psock, const struct tun_pi *pi,
 		if (ret < 0)
 			return -errno;
 		if (sll.sll_pkttype == PACKET_OUTGOING ||
-		    ret != sizeof(*rvh) + len ||
+		    ret != (int)sizeof(*rvh) + len ||
 		    memcmp(rcv + sizeof(*rvh), frame, ETH_HLEN))
 			continue;
 		if (!(rvh->flags & VIRTIO_NET_HDR_F_NEEDS_CSUM))
@@ -1755,7 +1755,7 @@ static int vnet_teql_send(FIXTURE_DATA(tun_vnet_teql) * self, int len)
 			usleep(TIMEOUT_USEC / 10);
 			continue;
 		}
-		if (ret == sizeof(*vh) + len &&
+		if (ret == (int)sizeof(*vh) + len &&
 		    !memcmp(rcv + sizeof(*vh), frame, sizeof(struct iphdr)))
 			return 1;
 	}
