@@ -1317,6 +1317,17 @@ static const uint8_t vnet_csum_vxlan[] = { 0x08, 0, 0, 0, 0, 0, VN_ID, 0 };
 /* VXLAN-GPE: the I and P flags, next protocol IPv4 */
 static const uint8_t vnet_csum_vxlan_gpe[] = { 0x0c, 0, 0, 1, 0, 0, VN_ID, 0 };
 static const uint8_t vnet_csum_vxlan_oam[] = { 0x09, 0, 0, 0, 0, 0, VN_ID, 0 };
+/* GUE: no optional fields, IPIP is next */
+static const uint8_t vnet_csum_gue[] = { 0, IPPROTO_IPIP, 0, 0 };
+/* VXLAN, an Ethernet, an IPv4 and a UDP header, VXLAN again */
+static const uint8_t vnet_csum_vxlan_vxlan[] = {
+	0x08, 0, 0, 0, 0, 0, VN_ID, 0,
+	2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00,
+	0x45, 0, 0, 0, 0, 0, 0, 0, 64, IPPROTO_UDP, 0, 0,
+	192, 0, 2, 1, 192, 0, 2, 2,
+	0x30, 0x39, 0x12, 0xb5, 0, 0, 0, 0,
+	0x08, 0, 0, 0, 0, 0, VN_ID, 0,
+};
 static const uint8_t vnet_csum_vxlan_ver1[] = { 0x18, 0, 0, 0, 0, 0, VN_ID, 0 };
 static const uint8_t vnet_csum_geneve[] = { 0, 0, 0x65, 0x58, 0, 0, VN_ID, 0 };
 static const uint8_t vnet_csum_geneve_oam[] = {
@@ -1492,7 +1503,8 @@ TEST_F(tun_vnet_csum, encap_udp_len)
  * tunnel header does: on any port inner_nh_offset has to be where a
  * VXLAN or GENEVE header in front of it puts the inner packet.  A packet
  * for which it is not is dropped if it is GSO, and has its checksum
- * completed if it is too small to segment.
+ * completed if it is too small to segment.  Behind a header that is
+ * neither, a GSO packet is taken with the offsets it comes with.
  */
 static int vnet_csum_tnl_fate(FIXTURE_DATA(tun_vnet_csum) * self,
 			      uint16_t dport, const uint8_t *tnl, int tnl_len,
@@ -1550,15 +1562,27 @@ TEST_F(tun_vnet_csum, tnl_gso_any_port)
 				     sizeof(vnet_csum_vxlan_gpe), true, 3000),
 		  -EINVAL);
 
-	/* Neither VXLAN nor GENEVE: nothing says where the inner header is */
+	/* A tunnel in the tunnel: segmentation would leave the lengths of
+	 * the one in between as they are
+	 */
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_vxlan,
+				     sizeof(vnet_csum_vxlan_vxlan), true, 3000),
+		  -EINVAL);
+
+	/* Neither VXLAN nor GENEVE: nothing says where the inner header
+	 * is, and the offsets agree with the frame
+	 */
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 4789, vnet_csum_vxlan_oam,
 				     sizeof(vnet_csum_vxlan_oam), true, 3000),
-		  -EINVAL);
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 6081, vnet_csum_geneve_oam,
 				     sizeof(vnet_csum_geneve_oam), true, 3000),
-		  -EINVAL);
+		  VNET_CSUM_KEPT);
+	EXPECT_EQ(vnet_csum_tnl_fate(self, 6080, vnet_csum_gue,
+				     sizeof(vnet_csum_gue), false, 3000),
+		  VNET_CSUM_KEPT);
 	EXPECT_EQ(vnet_csum_tnl_fate(self, 53, zero, sizeof(zero), true, 3000),
-		  -EINVAL);
+		  VNET_CSUM_KEPT);
 }
 
 TEST_F(tun_vnet_csum, tnl_not_gso)
