@@ -2902,8 +2902,13 @@ nfsd_permission(struct svc_cred *cred, struct svc_export *exp,
 	 * ftruncate on an open file descriptor on a file with perm 000.
 	 * We must trust the client to do permission checking - using "ACCESS"
 	 * with NFSv3.
+	 *
+	 * An export with no_owner_override asks for the owner to be checked
+	 * like everyone else, so that taking access away from the owner, by
+	 * mode or by ACL, also stops a client that still has the file open.
 	 */
 	if ((acc & NFSD_MAY_OWNER_OVERRIDE) &&
+	    !(exp->ex_flags & NFSEXP_NOOWNEROVERRIDE) &&
 	    uid_eq(inode->i_uid, current_fsuid()))
 		return 0;
 
