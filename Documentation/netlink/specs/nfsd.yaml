@@ -34,6 +34,7 @@ definitions:
       - noacl
       - v4root
       - pnfs
+      - noowneroverride
   -
     type: flags
     name: xprtsec-mode
