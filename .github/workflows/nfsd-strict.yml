@@ -1,0 +1,62 @@
+name: nfsd no_owner_override
+on:
+  push:
+    branches: [nfsd-strict-access]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves \
+            python3-pip python3-yaml python3-jsonschema qemu-system-x86 \
+            nfs-kernel-server acl autoconf automake libtool pkg-config \
+            libtirpc-dev libevent-dev libsqlite3-dev libnl-3-dev \
+            libnl-genl-3-dev libblkid-dev libmount-dev libdevmapper-dev \
+            libkeyutils-dev libreadline-dev libxml2-dev libcap-dev uuid-dev libkrb5-dev
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          sudo useradd -u 2001 -U u1; sudo useradd -u 2002 -U u2
+      - name: Generated netlink code matches the spec
+        run: |
+          tools/net/ynl/ynl-regen.sh -f
+          git diff --exit-code -- fs/nfsd include/uapi
+      - name: Before, on the runner's kernel
+        run: |
+          cc -O -Wall -D_GNU_SOURCE -o .github/ci/nfsd-strict/probe .github/ci/nfsd-strict/probe.c
+          sudo P=$PWD/.github/ci/nfsd-strict/probe sh .github/ci/nfsd-strict/host-before.sh
+      - name: nfs-utils with no_owner_override
+        run: |
+          git clone -q --depth 1 -b nfsd-strict-access https://github.com/zakinko/nfs-utils.git $RUNNER_TEMP/nfs-utils
+          cd $RUNNER_TEMP/nfs-utils
+          ./autogen.sh >/dev/null
+          ./configure -q --prefix=/usr/local --disable-gss --disable-nfsdcld --disable-nfsdcltrack --with-systemd=no --disable-mount
+          make -s -j$(nproc)
+          sudo make -s install
+      - name: Configure
+        run: |
+          k=.github/ci/nfsd-strict/kconfig
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' $k)
+          make -s olddefconfig
+          missing=0
+          for item in $(grep -v '^#' $k); do
+            grep -qx "$item" .config || { echo "not set: $item"; missing=1; }
+          done
+          exit $missing
+      - name: Build
+        run: make -s -j$(nproc) bzImage modules
+      - name: Off and on, on the patched kernel
+        run: |
+          cd .github/ci/nfsd-strict
+          vng --run $GITHUB_WORKSPACE --user root --cpus 4 --memory 4G \
+            --rwdir $RUNNER_TEMP --exec "sh guest.sh" 2>&1 | tee $RUNNER_TEMP/guest.log
+          grep -q '^on v4.2 owner ' $RUNNER_TEMP/guest.log
