@@ -2061,6 +2061,7 @@ static struct flags {
 	{ NFSEXP_CROSSMOUNT, {"crossmnt", ""}},
 	{ NFSEXP_V4ROOT, {"v4root", ""}},
 	{ NFSEXP_PNFS, {"pnfs", ""}},
+	{ NFSEXP_NOOWNEROVERRIDE, {"no_owner_override", ""}},
 	{ 0, {"", ""}}
 };
 
