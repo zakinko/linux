@@ -1,7 +1,7 @@
-From d4855589107d2fa7ff8cfea19ee85fdb4013ce8b Mon Sep 17 00:00:00 2001
+From 38fc3bb75bf3c13da6986991a6b651cab2c42dc4 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 6 Nov 2026 12:35:09 +0900
-Subject: [PATCH 3/4] nfsd: return NFS4ERR_INVAL for a bad mode_umask
+Subject: [PATCH] nfsd: return NFS4ERR_INVAL for a bad mode_umask
 
 RFC 8275 section 5 requires NFS4ERR_INVAL when mu_umask has bits set
 other than the low nine, and when mode_umask appears in an operation
@@ -20,10 +20,10 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 90b44163f..858b24d29 100644
+index b825f1ad06815..a897f9b83214c 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
-@@ -642,13 +642,15 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
+@@ -654,13 +654,15 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
  		u32 mode, mask;
  
  		if (!umask)
@@ -41,3 +41,6 @@ index 90b44163f..858b24d29 100644
  		iattr->ia_valid |= ATTR_MODE;
  	}
  	if (bmval[2] & FATTR4_WORD2_TIME_DELEG_ACCESS) {
+-- 
+2.54.0 (Apple Git-157)
+

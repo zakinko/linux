@@ -67,6 +67,14 @@ for via in a b; do
 	fi
 done
 
+: > $B/srv/gs
+chmod 0640 $B/srv/gs
+if nfs4_setfacl -a D::OWNER_RIGHTS@:r $B/a/gs 2>/dev/null; then
+	echo "FAIL: an unknown special who was accepted"
+else
+	echo "PASS: an unknown special who is refused"
+fi
+
 exportfs -u 127.0.0.1:$B/a
 umount $B/b
 umount $B/a

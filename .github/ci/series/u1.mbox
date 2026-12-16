@@ -1,7 +1,7 @@
-From e886444223965abe98b324c7933e59091d6d01f3 Mon Sep 17 00:00:00 2001
+From 65d37f04137168cd9ee87892da7631b91fbee9ed Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 6 Nov 2026 12:35:09 +0900
-Subject: [PATCH 1/4] nfsd: leave the umask to the VFS in NFSv4 creates
+Subject: [PATCH] nfsd: leave the umask to the VFS in NFSv4 creates
 
 Since commit 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag"), an NFSv4
 mount sets SB_I_NOUMASK instead of SB_POSIXACL, which tells the VFS to
@@ -33,10 +33,10 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  2 files changed, 6 deletions(-)
 
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index 03ea955f1..090518760 100644
+index 4b433794e6dcb..e396245b8fcce 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
-@@ -359,9 +359,6 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
+@@ -377,9 +377,6 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
  			dput(child);
  	}
  
@@ -47,10 +47,10 @@ index 03ea955f1..090518760 100644
  	 * For the EXCLUSIVE modes we do our own uniqueness tests
  	 * so don't want O_EXCL.
 diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
-index 02df2ff02..c6a71fb84 100644
+index 37e0eda8becb1..929f3c0ec4a09 100644
 --- a/fs/nfsd/vfs.c
 +++ b/fs/nfsd/vfs.c
-@@ -2034,9 +2034,6 @@ nfsd_create_locked(struct svc_rqst *rqstp, struct svc_fh *fhp,
+@@ -2007,9 +2007,6 @@ nfsd_create_locked(struct svc_rqst *rqstp, struct svc_fh *fhp,
  		iap->ia_mode = 0;
  	iap->ia_mode = (iap->ia_mode & S_IALLUGO) | type;
  
@@ -60,3 +60,6 @@ index 02df2ff02..c6a71fb84 100644
  	err = 0;
  	switch (type) {
  	case S_IFREG:
+-- 
+2.54.0 (Apple Git-157)
+
