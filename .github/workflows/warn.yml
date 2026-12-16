@@ -1,0 +1,73 @@
+name: warn
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch nfsd-testing
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
+          test "$(git rev-parse FETCH_HEAD)" = 959f772d0364d4890e5b435e904774e0c7b743ed
+          git checkout -q FETCH_HEAD
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev sparse python3-pip
+          sudo pip3 install --break-system-packages virtme-ng
+
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/gh/ci/kconfig")
+          make -s olddefconfig
+          make -s -j$(nproc) prepare
+
+      - name: Warnings before and after the series
+        run: |
+          T="$RUNNER_TEMP"
+          objs="fs/nfs/nfs4proc.o fs/nfs/super.o fs/nfs/nfs4xdr.o fs/nfsd/nfs3proc.o fs/nfsd/nfs4acl.o fs/nfsd/nfs4proc.o fs/nfsd/nfs4xdr.o fs/nfsd/vfs.o fs/nfsd/nfs4state.o fs/xattr.o fs/posix_acl.o"
+          run() {
+            tag=$1
+            for w in 1 2 3; do
+              rm -f $objs
+              make -k -j$(nproc) W=$w $objs > "$T/$tag-W$w.log" 2>&1 || true
+            done
+            rm -f $objs
+            make -k -j$(nproc) C=2 $objs > "$T/$tag-sparse.log" 2>&1 || true
+            scripts/kernel-doc -none -Wall include/linux/fs.h include/linux/nfs4_acl.h \
+              include/linux/xattr.h fs/xattr.c fs/nfsd/nfs4acl.c > "$T/$tag-kdoc.log" 2>&1 || true
+          }
+          run base
+          git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
+          git log --oneline -7
+          run new
+          grep -E ' error:|Error ' "$T"/new-*.log && exit 1
+          fail=0
+          for k in W1 W2 W3 sparse kdoc; do
+            # Line numbers move with the series; compare the rest.
+            for t in base new; do
+              grep -E 'warning:|error:' "$T/$t-$k.log" |
+                sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/' | sort -u > "$T/$t-$k"
+            done
+            n=$(comm -13 "$T/base-$k" "$T/new-$k" | wc -l)
+            echo "== $k: base $(wc -l < "$T/base-$k") new $(wc -l < "$T/new-$k") added $n"
+            comm -13 "$T/base-$k" "$T/new-$k" | sed 's/^/ADDED: /'
+            [ "$n" = 0 ] || fail=1
+          done
+          exit $fail
