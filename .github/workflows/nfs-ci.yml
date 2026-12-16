@@ -24,7 +24,7 @@ jobs:
           git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
           test "$(git rev-parse FETCH_HEAD)" = 959f772d0364d4890e5b435e904774e0c7b743ed
           git checkout -q FETCH_HEAD
-          git -c user.name=ci -c user.email=ci@invalid am -q /tmp/gh/ci/series/*.mbox
+          if ls /tmp/gh/ci/series/*.mbox >/dev/null 2>&1; then git -c user.name=ci -c user.email=ci@invalid am -q /tmp/gh/ci/series/*.mbox; fi
           mkdir -p .github && cp -r /tmp/gh/. .github/
           git log --oneline -8
 
