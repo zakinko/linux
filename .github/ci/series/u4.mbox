@@ -1,4 +1,4 @@
-From a83735a38f4c689aa306dcf12bc775066e5c33f6 Mon Sep 17 00:00:00 2001
+From 9452e60f814f7316cd387f0ce83532bd2e13b6bb Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH] fs: add inode operations for NFSv4 ACLs
@@ -14,9 +14,9 @@ A principal is a uid, a gid, a special identifier or a string.  The string
 is for a principal with no local id: replacing it with nobody would change
 what the ACL says.
 
-SB_I_NFS4ACL says the filesystem has an acl attribute, SB_I_NFS41ACL that it
-has dacl and sacl as well.  For NFS this depends on the server, so the
-operations alone cannot say it.
+SB_I_NFS4ACL says the filesystem has an acl attribute, SB_I_NFS41ACL
+that it has dacl and sacl as well.  For NFS this depends on the server,
+so the operations alone cannot say it.
 
 LSMs are asked about the xattr that presents the same object, so that a
 policy does not depend on the route taken.  The set side expects the inode
@@ -27,13 +27,13 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  Documentation/filesystems/locking.rst |   2 +
  Documentation/filesystems/vfs.rst     |  17 ++++
  fs/xattr.c                            | 110 ++++++++++++++++++++++++++
- include/linux/fs.h                    |  15 ++++
+ include/linux/fs.h                    |  17 ++++
  include/linux/fs/super_types.h        |   2 +
  include/linux/nfs4.h                  |  24 +-----
  include/linux/nfs4_acl.h              |  55 +++++++++++++
  include/linux/nfs_xdr.h               |   7 --
  include/linux/xattr.h                 |  13 +++
- 9 files changed, 215 insertions(+), 30 deletions(-)
+ 9 files changed, 217 insertions(+), 30 deletions(-)
  create mode 100644 include/linux/nfs4_acl.h
 
 diff --git a/Documentation/filesystems/locking.rst b/Documentation/filesystems/locking.rst
@@ -213,7 +213,7 @@ index 0acea1ad77a94..4870e4f77ba93 100644
  xattr_getsecurity(const struct mnt_idmap *idmap, struct inode *inode,
  		  const char *name, void *value, size_t size)
 diff --git a/include/linux/fs.h b/include/linux/fs.h
-index 016eeea5da5bf..cb9ba69dd5fd6 100644
+index 016eeea5da5bf..1d881e148f02d 100644
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h
 @@ -52,6 +52,8 @@
@@ -225,18 +225,20 @@ index 016eeea5da5bf..cb9ba69dd5fd6 100644
  struct bio;
  struct io_comp_batch;
  struct fiemap_extent_info;
-@@ -2039,6 +2041,10 @@ struct inode_operations {
+@@ -2039,6 +2041,12 @@ struct inode_operations {
  				     int);
  	int (*set_acl)(const struct mnt_idmap *, struct dentry *,
  		       struct posix_acl *, int);
-+	struct nfs4_acl *(*get_nfs4_acl)(const struct mnt_idmap *,
-+					 struct dentry *, enum nfs4_acl_type);
-+	int (*set_nfs4_acl)(const struct mnt_idmap *, struct dentry *,
-+			    enum nfs4_acl_type, const struct nfs4_acl *);
++	struct nfs4_acl *(*get_nfs4_acl)(const struct mnt_idmap *idmap,
++					 struct dentry *dentry,
++					 enum nfs4_acl_type type);
++	int (*set_nfs4_acl)(const struct mnt_idmap *idmap,
++			    struct dentry *dentry, enum nfs4_acl_type type,
++			    const struct nfs4_acl *acl);
  	int (*fileattr_set)(const struct mnt_idmap *idmap,
  			    struct dentry *dentry, struct file_kattr *fa);
  	int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);
-@@ -2162,6 +2168,15 @@ extern loff_t vfs_dedupe_file_range_one(struct file *src_file, loff_t src_pos,
+@@ -2162,6 +2170,15 @@ extern loff_t vfs_dedupe_file_range_one(struct file *src_file, loff_t src_pos,
  #define IS_POSIXACL(inode)	0
  #endif
  
@@ -304,7 +306,7 @@ index 41b7cdcc674f1..d01e769b6b596 100644
  struct nfs4_label {
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
 new file mode 100644
-index 0000000000000..34b954096dfe7
+index 0000000000000..03b81c898bbea
 --- /dev/null
 +++ b/include/linux/nfs4_acl.h
 @@ -0,0 +1,55 @@
@@ -342,9 +344,9 @@ index 0000000000000..34b954096dfe7
 +				 NFS4_ACL_DEFAULTED)
 +
 +struct nfs4_ace {
-+	uint32_t	type;
-+	uint32_t	flag;
-+	uint32_t	access_mask;
++	u32		type;
++	u32		flag;
++	u32		access_mask;
 +	int		whotype;
 +	union {
 +		kuid_t	who_uid;
@@ -357,8 +359,8 @@ index 0000000000000..34b954096dfe7
 +};
 +
 +struct nfs4_acl {
-+	uint32_t	flag;		/* dacl and sacl only */
-+	uint32_t	naces;
++	u32		flag;		/* dacl and sacl only */
++	u32		naces;
 +	struct nfs4_ace	aces[];
 +};
 +

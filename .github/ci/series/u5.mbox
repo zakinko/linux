@@ -1,4 +1,4 @@
-From a106f564fbe5ea80e8fcf48aa7135a37b6c5b303 Mon Sep 17 00:00:00 2001
+From b20517f7fea92b2e560b2dc1f0dd0bdae462b227 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH] NFSv4: implement the NFSv4 ACL inode operations
@@ -17,7 +17,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  2 files changed, 194 insertions(+), 3 deletions(-)
 
 diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
-index 6759fa61b9b45..e10e1a37bffaa 100644
+index 6759fa61b9b45..c8c84b7abf689 100644
 --- a/fs/nfs/nfs4proc.c
 +++ b/fs/nfs/nfs4proc.c
 @@ -7886,7 +7886,191 @@ int nfs4_lock_delegation_recall(struct file_lock *fl, struct nfs4_state *state,
@@ -46,13 +46,13 @@ index 6759fa61b9b45..e10e1a37bffaa 100644
 +	*pp = p + XDR_QUADLEN(len);
 +
 +	ace->who_uid = INVALID_UID;
-+	if (len == 6 && !memcmp(who, "OWNER@", 6))
++	if (len == 6 && !memcmp(who, "OWNER@", 6)) {
 +		ace->whotype = NFS4_ACL_WHO_OWNER;
-+	else if (len == 6 && !memcmp(who, "GROUP@", 6))
++	} else if (len == 6 && !memcmp(who, "GROUP@", 6)) {
 +		ace->whotype = NFS4_ACL_WHO_GROUP;
-+	else if (len == 9 && !memcmp(who, "EVERYONE@", 9))
++	} else if (len == 9 && !memcmp(who, "EVERYONE@", 9)) {
 +		ace->whotype = NFS4_ACL_WHO_EVERYONE;
-+	else {
++	} else {
 +		ace->whotype = NFS4_ACL_WHO_NAMED;
 +		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
 +			ret = nfs_map_group_to_gid(server, who, len,

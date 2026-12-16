@@ -1,23 +1,24 @@
-From 0703a5570986d4983353c226d875f1302e8bee22 Mon Sep 17 00:00:00 2001
+From 3168fc7cfd0555b55d9f5d48f23a3a1ea7b774c0 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH] nfsd: pass NFSv4 ACLs through on filesystems that have them
 
 nfsd knows only POSIX ACLs, and an NFSv4 client mount has none.  On a
-re-export the ACL attribute is therefore reported as unsupported, although
-both ends speak NFSv4 ACLs.  Before commit 5aa8fd9cea2e ("fs: add a new
-SB_I_NOUMASK flag") a re-exported client looked as though it had POSIX ACLs,
-and the attribute came back as an ACL made from the mode, without the
-entries set on the server.
+re-export the ACL attribute is therefore reported as unsupported,
+although both ends speak NFSv4 ACLs.  Before commit 5aa8fd9cea2e ("fs:
+add a new SB_I_NOUMASK flag") a re-exported client looked as though it
+had POSIX ACLs, and the attribute came back as an ACL made from the
+mode, without the entries set on the server.
 
 Where the filesystem has NFSv4 ACLs, read and write them without going
-through POSIX ACLs, and report ACL_MODEL_NFS4 as the true form.  A name with
-no local id is kept as a string; on a filesystem with POSIX ACLs it still
-gets NFS4ERR_BADOWNER.
+through POSIX ACLs, and report ACL_MODEL_NFS4 as the true form.  A name
+with no local id is kept as a string; on a filesystem with POSIX ACLs it
+still gets NFS4ERR_BADOWNER.
 
-Serve the dacl and sacl attributes of NFSv4.1 where the filesystem has them.
-RFC 8881 6.4.1 requires a request setting acl with either of them to fail
-with NFS4ERR_ATTRNOTSUPP, and 6.2.1.1 limits the ACE types of each.
+Serve the dacl and sacl attributes of NFSv4.1 where the filesystem has
+them.  RFC 8881 6.4.1 requires a request setting acl with either of them
+to fail with NFS4ERR_ATTRNOTSUPP, and 6.2.1.1 limits the ACE types of
+each.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
@@ -25,11 +26,11 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  fs/nfsd/attr4.h    |   5 +-
  fs/nfsd/nfs4acl.c  |  62 ++++++++++++++++++-
  fs/nfsd/nfs4proc.c |  45 ++++++++++++--
- fs/nfsd/nfs4xdr.c  | 149 ++++++++++++++++++++++++++++++++++++++++-----
+ fs/nfsd/nfs4xdr.c  | 151 ++++++++++++++++++++++++++++++++++++++++-----
  fs/nfsd/vfs.c      |  12 ++++
  fs/nfsd/vfs.h      |   8 ++-
  fs/nfsd/xdr4.h     |   6 ++
- 8 files changed, 271 insertions(+), 28 deletions(-)
+ 8 files changed, 273 insertions(+), 28 deletions(-)
 
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
 index 2003523d0e65c..47ff191ed9e61 100644
@@ -297,7 +298,7 @@ index e396245b8fcce..87a90fc78b343 100644
  		return nfsd4_max_payload(rqstp);
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index a897f9b83214c..56e500f527e36 100644
+index a897f9b83214c..39725ba4c7250 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -310,21 +310,38 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
@@ -383,7 +384,7 @@ index a897f9b83214c..56e500f527e36 100644
  		    struct xdr_netobj *label, int *umask,
  		    struct posix_acl **dpaclp, struct posix_acl **paclp,
  		    struct timespec64 *deleg_atime,
-@@ -650,6 +686,18 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
+@@ -650,6 +686,20 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
  		if (status)
  			return status;
  	}
@@ -391,18 +392,20 @@ index a897f9b83214c..56e500f527e36 100644
 +		status = nfsd4_decode_acl41(argp, dacl);
 +		if (status)
 +			return status;
-+	} else
++	} else {
 +		*dacl = NULL;
++	}
 +	if (bmval[1] & FATTR4_WORD1_SACL) {
 +		status = nfsd4_decode_acl41(argp, sacl);
 +		if (status)
 +			return status;
-+	} else
++	} else {
 +		*sacl = NULL;
++	}
  	if (bmval[2] & FATTR4_WORD2_MODE_UMASK) {
  		u32 mode, mask;
  
-@@ -1022,6 +1070,7 @@ nfsd4_decode_create(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
+@@ -1022,6 +1072,7 @@ nfsd4_decode_create(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
  	status = nfsd4_decode_fattr4(argp, create->cr_bmval,
  				    ARRAY_SIZE(create->cr_bmval),
  				    &create->cr_iattr, &create->cr_acl,
@@ -410,7 +413,7 @@ index a897f9b83214c..56e500f527e36 100644
  				    &create->cr_label, &create->cr_umask,
  				    &create->cr_dpacl, &create->cr_pacl,
  				    NULL, NULL);
-@@ -1175,6 +1224,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
+@@ -1175,6 +1226,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
  		status = nfsd4_decode_fattr4(argp, open->op_bmval,
  					     ARRAY_SIZE(open->op_bmval),
  					     &open->op_iattr, &open->op_acl,
@@ -418,7 +421,7 @@ index a897f9b83214c..56e500f527e36 100644
  					     &open->op_label, &open->op_umask,
  					     &open->op_dpacl, &open->op_pacl,
  					     NULL, NULL);
-@@ -1195,6 +1245,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
+@@ -1195,6 +1247,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
  		status = nfsd4_decode_fattr4(argp, open->op_bmval,
  					     ARRAY_SIZE(open->op_bmval),
  					     &open->op_iattr, &open->op_acl,
@@ -426,7 +429,7 @@ index a897f9b83214c..56e500f527e36 100644
  					     &open->op_label, &open->op_umask,
  					     &open->op_dpacl, &open->op_pacl,
  					     NULL, NULL);
-@@ -1524,6 +1575,7 @@ nfsd4_decode_setattr(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
+@@ -1524,6 +1577,7 @@ nfsd4_decode_setattr(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
  	return nfsd4_decode_fattr4(argp, setattr->sa_bmval,
  				   ARRAY_SIZE(setattr->sa_bmval),
  				   &setattr->sa_iattr, &setattr->sa_acl,
@@ -434,7 +437,7 @@ index a897f9b83214c..56e500f527e36 100644
  				   &setattr->sa_label, NULL, &setattr->sa_dpacl,
  				   &setattr->sa_pacl, &setattr->sa_deleg_atime,
  				   &setattr->sa_deleg_mtime);
-@@ -3068,7 +3120,7 @@ static __be32 nfsd4_encode_fs_locations4(struct xdr_stream *xdr,
+@@ -3068,7 +3122,7 @@ static __be32 nfsd4_encode_fs_locations4(struct xdr_stream *xdr,
  }
  
  static __be32 nfsd4_encode_nfsace4(struct xdr_stream *xdr, struct svc_rqst *rqstp,
@@ -443,7 +446,7 @@ index a897f9b83214c..56e500f527e36 100644
  {
  	__be32 status;
  
-@@ -3085,6 +3137,10 @@ static __be32 nfsd4_encode_nfsace4(struct xdr_stream *xdr, struct svc_rqst *rqst
+@@ -3085,6 +3139,10 @@ static __be32 nfsd4_encode_nfsace4(struct xdr_stream *xdr, struct svc_rqst *rqst
  	if (status != nfs_ok)
  		return nfserr_resource;
  	/* who */
@@ -454,7 +457,7 @@ index a897f9b83214c..56e500f527e36 100644
  	if (ace->whotype != NFS4_ACL_WHO_NAMED)
  		return nfs4_acl_write_who(xdr, ace->whotype);
  	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
-@@ -3284,6 +3340,8 @@ struct nfsd4_fattr_args {
+@@ -3284,6 +3342,8 @@ struct nfsd4_fattr_args {
  	struct kstat		stat;
  	struct kstatfs		statfs;
  	struct nfs4_acl		*acl;
@@ -463,7 +466,7 @@ index a897f9b83214c..56e500f527e36 100644
  	u64			change_attr;
  #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
  	struct lsm_context	context;
-@@ -3334,8 +3392,10 @@ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
+@@ -3334,8 +3394,10 @@ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
  	u32 supp[3];
  
  	memcpy(supp, nfsd_suppattrs[minorversion], sizeof(supp));
@@ -475,7 +478,7 @@ index a897f9b83214c..56e500f527e36 100644
  	if (!args->contextsupport)
  		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
  
-@@ -3467,16 +3527,18 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
+@@ -3467,16 +3529,18 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
  	u32 mask;
  
  	mask = 0;
@@ -499,7 +502,7 @@ index a897f9b83214c..56e500f527e36 100644
  	__be32 status;
  
  	/* nfsace4<> */
-@@ -3495,6 +3557,33 @@ static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
+@@ -3495,6 +3559,33 @@ static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
  	return nfs_ok;
  }
  
@@ -533,7 +536,7 @@ index a897f9b83214c..56e500f527e36 100644
  static __be32 nfsd4_encode_fattr4_case_insensitive(struct xdr_stream *xdr,
  					const struct nfsd4_fattr_args *args)
  {
-@@ -3766,8 +3855,10 @@ static __be32 nfsd4_encode_fattr4_suppattr_exclcreat(struct xdr_stream *xdr,
+@@ -3766,8 +3857,10 @@ static __be32 nfsd4_encode_fattr4_suppattr_exclcreat(struct xdr_stream *xdr,
  	u32 supp[3];
  
  	memcpy(supp, nfsd_suppattrs[resp->cstate.minorversion], sizeof(supp));
@@ -545,7 +548,7 @@ index a897f9b83214c..56e500f527e36 100644
  	if (!args->contextsupport)
  		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
  
-@@ -3868,7 +3959,9 @@ static __be32 nfsd4_encode_fattr4_acl_trueform(struct xdr_stream *xdr,
+@@ -3868,7 +3961,9 @@ static __be32 nfsd4_encode_fattr4_acl_trueform(struct xdr_stream *xdr,
  {
  	aclmodel4 trueform = ACL_MODEL_NONE;
  
@@ -556,7 +559,7 @@ index a897f9b83214c..56e500f527e36 100644
  		trueform = ACL_MODEL_POSIX_DRAFT;
  	if (!xdrgen_encode_aclmodel4(xdr, trueform))
  		return nfserr_resource;
-@@ -3956,8 +4049,8 @@ static const nfsd4_enc_attr nfsd4_enc_fattr4_encode_ops[] = {
+@@ -3956,8 +4051,8 @@ static const nfsd4_enc_attr nfsd4_enc_fattr4_encode_ops[] = {
  	[FATTR4_MOUNTED_ON_FILEID]	= nfsd4_encode_fattr4_mounted_on_fileid,
  	[FATTR4_DIR_NOTIF_DELAY]	= nfsd4_encode_fattr4__noop,
  	[FATTR4_DIRENT_NOTIF_DELAY]	= nfsd4_encode_fattr4__noop,
@@ -567,7 +570,7 @@ index a897f9b83214c..56e500f527e36 100644
  	[FATTR4_CHANGE_POLICY]		= nfsd4_encode_fattr4__noop,
  	[FATTR4_FS_STATUS]		= nfsd4_encode_fattr4__noop,
  
-@@ -4071,6 +4164,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+@@ -4071,6 +4166,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
  	args.dentry = dentry;
  	args.ignore_crossmnt = (ignore_crossmnt != 0);
  	args.acl = NULL;
@@ -576,7 +579,7 @@ index a897f9b83214c..56e500f527e36 100644
  #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
  	args.context.context = NULL;
  #endif
-@@ -4201,6 +4296,28 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+@@ -4201,6 +4298,28 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
  		} else if (err != 0)
  			goto out_nfserr;
  	}
@@ -605,7 +608,7 @@ index a897f9b83214c..56e500f527e36 100644
  
  	args.contextsupport = false;
  
-@@ -4300,6 +4417,8 @@ out:
+@@ -4300,6 +4419,8 @@ out:
  		security_release_secctx(&args.context);
  #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
  	kfree(args.acl);

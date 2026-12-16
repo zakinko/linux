@@ -1,4 +1,4 @@
-From 38fc3bb75bf3c13da6986991a6b651cab2c42dc4 Mon Sep 17 00:00:00 2001
+From 756b67ceceaf968c2ec58d3436ae29056c7caee9 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 6 Nov 2026 12:35:09 +0900
 Subject: [PATCH] nfsd: return NFS4ERR_INVAL for a bad mode_umask
@@ -9,7 +9,7 @@ other than CREATE or OPEN. nfsd masks the extra bits off and creates the
 object, and answers SETATTR with NFS4ERR_BADXDR.
 
 With pynfs taught mode_umask and run over NFSv4.2 against nfsd-testing
-d692f252c52b, OPEN and CREATE with mu_umask 01022 returned NFS4_OK and
+959f772d0364, OPEN and CREATE with mu_umask 01022 returned NFS4_OK and
 SETATTR NFS4ERR_BADXDR; all three now return NFS4ERR_INVAL. The rest of
 pynfs 4.0 and 4.1 gives the same results as without the change.
 

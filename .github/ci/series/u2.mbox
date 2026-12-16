@@ -1,4 +1,4 @@
-From 93722a67920f8b6c291ac7a8e8e9bd29e76cf502 Mon Sep 17 00:00:00 2001
+From 6fd067de3bb1f75a4b685c687d006b4da738634f Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 6 Nov 2026 12:35:09 +0900
 Subject: [PATCH] nfsd: drop the umask check from NFSv3 CREATE

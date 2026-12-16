@@ -1,4 +1,4 @@
-From 65d37f04137168cd9ee87892da7631b91fbee9ed Mon Sep 17 00:00:00 2001
+From dbe66f781056b9d45f6856f8cbdebcd628a6cf73 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 6 Nov 2026 12:35:09 +0900
 Subject: [PATCH] nfsd: leave the umask to the VFS in NFSv4 creates
@@ -23,7 +23,7 @@ again, and "setfacl -d -m u::rwx,g::rwx,o::rwx" on the directory, umask
 077 creates files as 0600 and directories as 0700, where 0666 and 0777
 are expected. It passes on 84d2b696236c, the parent of 5aa8fd9cea2e, and
 fails on 5aa8fd9cea2e. With this patch it passes on nfsd-testing
-d692f252c52b, and pynfs reports LOCK24 and CSESS22 as it does without.
+959f772d0364, and pynfs gives the same results as without it.
 
 Fixes: 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
