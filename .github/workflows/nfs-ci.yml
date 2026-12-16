@@ -13,10 +13,26 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [none, umask]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Rebase onto current nfsd-testing
+        run: |
+          cp -r .github /tmp/gh
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
+          test "$(git rev-parse FETCH_HEAD)" = 959f772d0364d4890e5b435e904774e0c7b743ed
+          git checkout -q FETCH_HEAD
+          if [ "${{ matrix.series }}" = umask ]; then
+            git -c user.name=ci -c user.email=ci@invalid am -q /tmp/gh/ci/series/*.mbox
+          fi
+          mkdir -p .github && cp -r /tmp/gh/. .github/
+          git log --oneline -4
 
       - name: Install packages
         run: |
