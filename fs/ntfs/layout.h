@@ -1758,6 +1758,28 @@ struct sdh_index_key {
 } __packed;
 
 /*
+ * struct security_descriptor_header - Header of a descriptor in $SDS
+ *
+ * Each security descriptor in the $SDS stream is preceded by this header,
+ * and the data of an $SII or $SDH index entry is a copy of it.  There is
+ * no published specification; the layout is that of struct SECURITY_HDR
+ * in fs/ntfs3/ntfs.h.
+ *
+ * @hash:           Hash of the security descriptor.
+ * @security_id:    Its security_id.
+ * @offset:         Byte offset of this header in $SDS.
+ * @length:         Byte size of this header and the descriptor.
+ */
+struct security_descriptor_header {
+	__le32 hash;
+	__le32 security_id;
+	__le64 offset;
+	__le32 length;
+} __packed;
+
+static_assert(sizeof(struct security_descriptor_header) == 20);
+
+/*
  * enum - NTFS volume flags (16-bit)
  *
  * These flags are stored in $VolumeInformation attribute.

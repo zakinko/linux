@@ -17,6 +17,7 @@
 #include "object_id.h"
 #include "ea.h"
 #include "stream.h"
+#include "secure.h"
 
 static const __le16 aux_name_le[3] = {
 	cpu_to_le16('A'), cpu_to_le16('U'), cpu_to_le16('X')
@@ -1670,6 +1671,8 @@ const struct inode_operations ntfs_dir_inode_ops = {
 	.rename		= ntfs_rename,
 	.get_acl	= ntfs_get_acl,
 	.set_acl	= ntfs_set_acl,
+	.get_nfs4_acl	= ntfs_get_nfs4_acl,
+	.set_nfs4_acl	= ntfs_set_nfs4_acl,
 	.listxattr	= ntfs_listxattr,
 	.setattr	= ntfs_setattr,
 	.getattr	= ntfs_getattr,

@@ -166,6 +166,15 @@ acl=<BOOL>              Enable POSIX ACL support. When specified, POSIX
                         Default is off. Requires kernel config
                         NTFS_FS_POSIX_ACL enabled.
 
+nfs4acl                 Present the discretionary and system ACLs of the
+                        security descriptors as NFSv4 ACLs, so that nfsd
+                        exports them as the acl, dacl and sacl attributes
+                        in place of ACLs made from POSIX ACLs or the mode.
+                        A SID is shown as its string form, S-1-1-0 as
+                        EVERYONE@.  Setting an ACL writes the file's own
+                        security descriptor.  Access is still decided by
+                        the mode.  Cannot be changed on remount.
+
 sys_immutable=<BOOL>    Make NTFS system files (e.g. $MFT, $LogFile,
                         $Bitmap, $UpCase, etc.) immutable to user initiated
                         modifications for extra safety. Default is off.

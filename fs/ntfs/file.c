@@ -33,6 +33,7 @@
 #include "volume.h"
 #include "mft.h"
 #include "stream.h"
+#include "secure.h"
 
 /*
  * ntfs_file_open - called when an inode is about to be opened
@@ -1582,6 +1583,8 @@ const struct inode_operations ntfs_file_inode_ops = {
 	.listxattr	= ntfs_listxattr,
 	.get_acl	= ntfs_get_acl,
 	.set_acl	= ntfs_set_acl,
+	.get_nfs4_acl	= ntfs_get_nfs4_acl,
+	.set_nfs4_acl	= ntfs_set_nfs4_acl,
 	.fiemap		= ntfs_fiemap,
 };
 

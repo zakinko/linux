@@ -2572,6 +2572,8 @@ int ntfs_show_options(struct seq_file *sf, struct dentry *root)
 		seq_puts(sf, ",streams_interface=none");
 	if (vol->sb->s_flags & SB_POSIXACL)
 		seq_puts(sf, ",acl");
+	if (NVolNfs4Acl(vol))
+		seq_puts(sf, ",nfs4acl");
 	return 0;
 }
 

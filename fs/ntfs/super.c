@@ -105,6 +105,7 @@ enum {
 	Opt_native_symlink,
 	Opt_symlink,
 	Opt_streams_interface,
+	Opt_nfs4acl,
 };
 
 static const struct fs_parameter_spec ntfs_parameters[] = {
@@ -134,6 +135,7 @@ static const struct fs_parameter_spec ntfs_parameters[] = {
 	fsparam_enum("symlink",			Opt_symlink, ntfs_symlink_enums),
 	fsparam_enum("streams_interface",	Opt_streams_interface,
 		     ntfs_streams_interface_enums),
+	fsparam_flag("nfs4acl",			Opt_nfs4acl),
 	{}
 };
 
@@ -286,6 +288,18 @@ static int ntfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 			NVolClearStreamsWindows(vol);
 		break;
 	}
+	case Opt_nfs4acl:
+		if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE &&
+		    NVolNfs4Acl(NTFS_SB(fc->root->d_sb)) != result.boolean) {
+			ntfs_warning(fc->root->d_sb,
+				     "Cannot change nfs4acl on remount.");
+			return -EINVAL;
+		}
+		if (result.boolean)
+			NVolSetNfs4Acl(vol);
+		else
+			NVolClearNfs4Acl(vol);
+		break;
 	case Opt_sparse:
 		break;
 	default:
@@ -2759,6 +2773,8 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_time_gran = 100;
 
 	sb->s_xattr = ntfs_xattr_handlers;
+	if (NVolNfs4Acl(vol))
+		sb->s_iflags |= SB_I_NFS4ACL | SB_I_NFS41ACL;
 	/*
 	 * Now load the metadata required for the page cache and our address
 	 * space operations to function. We do this by setting up a specialised
