@@ -1,0 +1,255 @@
+From 2cf73e5f789aa99b975efedc995758e8161f77da Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 6 Nov 2026 12:35:09 +0900
+Subject: [PATCH 1/4] nfsd: leave the umask to the VFS in NFSv4 creates
+
+Since commit 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag"), an NFSv4
+mount sets SB_I_NOUMASK instead of SB_POSIXACL, which tells the VFS to
+leave the umask to the filesystem. nfsd only looks at IS_POSIXACL(), so
+when an NFSv4.2 mount is re-exported it strips the umask before
+forwarding the create, and a default ACL on the directory underneath can
+no longer override it.
+
+nfsd does not need to strip it at all: vfs_create(), vfs_mkdir(),
+vfs_mknod() and dentry_create() go through vfs_prepare_mode(), which
+calls mode_strip_umask() with the same current_umask(), and
+nfsd_create_setattr() drops ATTR_MODE afterwards. This also lets
+S_ISGID be stripped before S_IXGRP goes, the order vfs_prepare_mode()
+wants. On tmpfs without POSIX ACLs, a caller outside the directory's
+group creating 02775 under umask 010 used to get 2765 and now gets 0765.
+
+With tmpfs exported, mounted over NFSv4.2, re-exported and mounted
+again, and "setfacl -d -m u::rwx,g::rwx,o::rwx" on the directory, umask
+077 creates files as 0600 and directories as 0700, where 0666 and 0777
+are expected. It passes on 84d2b696236c, the parent of 5aa8fd9cea2e, and
+fails on 5aa8fd9cea2e. With this patch it passes on nfsd-testing
+959f772d0364, and pynfs gives the same results as without it.
+
+Fixes: 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/nfs4proc.c | 3 ---
+ fs/nfsd/vfs.c      | 3 ---
+ 2 files changed, 6 deletions(-)
+
+diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
+index 4b433794e6dcb..e396245b8fcce 100644
+--- a/fs/nfsd/nfs4proc.c
++++ b/fs/nfsd/nfs4proc.c
+@@ -377,9 +377,6 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
+ 			dput(child);
+ 	}
+ 
+-	if (!IS_POSIXACL(d_inode(parent.dentry)))
+-		iap->ia_mode &= ~current_umask();
+-
+ 	/*
+ 	 * For the EXCLUSIVE modes we do our own uniqueness tests
+ 	 * so don't want O_EXCL.
+diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
+index 37e0eda8becb1..929f3c0ec4a09 100644
+--- a/fs/nfsd/vfs.c
++++ b/fs/nfsd/vfs.c
+@@ -2007,9 +2007,6 @@ nfsd_create_locked(struct svc_rqst *rqstp, struct svc_fh *fhp,
+ 		iap->ia_mode = 0;
+ 	iap->ia_mode = (iap->ia_mode & S_IALLUGO) | type;
+ 
+-	if (!IS_POSIXACL(dirp))
+-		iap->ia_mode &= ~current_umask();
+-
+ 	err = 0;
+ 	switch (type) {
+ 	case S_IFREG:
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 89a62d0b66f428e134d9141f82ce695aaa5c4dc6 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 6 Nov 2026 12:35:09 +0900
+Subject: [PATCH 2/4] nfsd: drop the umask check from NFSv3 CREATE
+
+The umask of an nfsd thread is 0 except during NFSv4 OPEN and CREATE, so
+this check has nothing to strip.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/nfs3proc.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/fs/nfsd/nfs3proc.c b/fs/nfsd/nfs3proc.c
+index 5c00e3c38a439..722c1fb17c7ea 100644
+--- a/fs/nfsd/nfs3proc.c
++++ b/fs/nfsd/nfs3proc.c
+@@ -901,7 +901,6 @@ nfsd3_create_file(struct svc_rqst *rqstp, struct svc_fh *dirfhp,
+ 	struct dentry *parent, *child, *mnt_child;
+ 	struct svc_export *exp;
+ 	__u32 v_mtime, v_atime;
+-	struct inode *inode;
+ 	struct nfsd_attrs nattrs = {
+ 		.na_iattr	= iattrs,
+ 	};
+@@ -935,7 +934,6 @@ nfsd3_create_file(struct svc_rqst *rqstp, struct svc_fh *dirfhp,
+ 		return status;
+ 
+ 	parent = dirfhp->fh_dentry;
+-	inode = d_inode(parent);
+ 
+ 	host_err = fh_want_write(dirfhp);
+ 	if (host_err)
+@@ -1019,9 +1017,6 @@ nfsd3_create_file(struct svc_rqst *rqstp, struct svc_fh *dirfhp,
+ 		goto out;
+ 	}
+ 
+-	if (!IS_POSIXACL(inode))
+-		iattrs->ia_mode &= ~current_umask();
+-
+ 	status = fh_fill_pre_attrs(dirfhp);
+ 	if (status != nfs_ok)
+ 		goto out;
+-- 
+2.54.0 (Apple Git-157)
+
+
+From aaa56c28ab0013c8fb198eb6278516e92dac3b9c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 6 Nov 2026 12:35:09 +0900
+Subject: [PATCH 3/4] nfsd: return NFS4ERR_INVAL for a bad mode_umask
+
+RFC 8275 section 5 requires NFS4ERR_INVAL when mu_umask has bits set
+other than the low nine, and when mode_umask appears in an operation
+other than CREATE or OPEN. nfsd masks the extra bits off and creates the
+object, and answers SETATTR with NFS4ERR_BADXDR. A minor version without
+mode_umask gets NFS4ERR_ATTRNOTSUPP instead, as for delegated times.
+
+With pynfs taught mode_umask and run over NFSv4.2 against nfsd-testing
+959f772d0364, OPEN and CREATE with mu_umask 01022 returned NFS4_OK and
+SETATTR NFS4ERR_BADXDR; all three now return NFS4ERR_INVAL. The rest of
+pynfs 4.0 and 4.1 gives the same results as without the change.
+
+Fixes: 47057abde515 ("nfsd: add support for the umask attribute")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/nfs4xdr.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index b825f1ad06815..8681d96f44374 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -654,13 +654,17 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
+ 		u32 mode, mask;
+ 
+ 		if (!umask)
+-			return nfserr_bad_xdr;
++			return nfsd_attrs_supported(argp->minorversion, bmval) ?
++					nfserr_inval : nfserr_attrnotsupp;
+ 		if (xdr_stream_decode_u32(argp->xdr, &mode) < 0)
+ 			return nfserr_bad_xdr;
+ 		iattr->ia_mode = mode & (S_IFMT | S_IALLUGO);
+ 		if (xdr_stream_decode_u32(argp->xdr, &mask) < 0)
+ 			return nfserr_bad_xdr;
+-		*umask = mask & S_IRWXUGO;
++		if (mask & ~S_IRWXUGO)
++			return nfsd_attrs_supported(argp->minorversion, bmval) ?
++					nfserr_inval : nfserr_attrnotsupp;
++		*umask = mask;
+ 		iattr->ia_valid |= ATTR_MODE;
+ 	}
+ 	if (bmval[2] & FATTR4_WORD2_TIME_DELEG_ACCESS) {
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0bd63928f701ac183773b5162a1317b1db4c32a4 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 18 Dec 2026 01:25:56 +0900
+Subject: [PATCH 4/4] fs: make mode_strip_umask() static to fs/namei.c again
+
+Commit 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag") moved
+mode_strip_umask() into <linux/namei.h> so that init_mknod() and
+init_mkdir() could use it.  They have since become wrappers for
+do_mknodat() and do_mkdirat(), and nfsd leaves the umask to
+vfs_prepare_mode() after the previous patches, so fs/namei.c is the
+only user left.  Move it back there.
+
+Suggested-by: Andreas Gruenbacher <agruenba@redhat.com>
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/namei.c            | 24 ++++++++++++++++++++++++
+ include/linux/namei.h | 24 ------------------------
+ 2 files changed, 24 insertions(+), 24 deletions(-)
+
+diff --git a/fs/namei.c b/fs/namei.c
+index a08c93369f4f1..6efc1d4e96fb9 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -4130,6 +4130,30 @@ void end_renaming(struct renamedata *rd)
+ }
+ EXPORT_SYMBOL(end_renaming);
+ 
++/**
++ * mode_strip_umask - handle vfs umask stripping
++ * @dir:	parent directory of the new inode
++ * @mode:	mode of the new inode to be created in @dir
++ *
++ * In most filesystems, umask stripping depends on whether or not the
++ * filesystem supports POSIX ACLs. If the filesystem doesn't support it umask
++ * stripping is done directly in here. If the filesystem does support POSIX
++ * ACLs umask stripping is deferred until the filesystem calls
++ * posix_acl_create().
++ *
++ * Some filesystems (like NFSv4) also want to avoid umask stripping by the
++ * VFS, but don't support POSIX ACLs. Those filesystems can set SB_I_NOUMASK
++ * to get this effect without declaring that they support POSIX ACLs.
++ *
++ * Returns: mode
++ */
++static inline umode_t __must_check mode_strip_umask(const struct inode *dir, umode_t mode)
++{
++	if (!IS_POSIXACL(dir) && !(dir->i_sb->s_iflags & SB_I_NOUMASK))
++		mode &= ~current_umask();
++	return mode;
++}
++
+ /**
+  * vfs_prepare_mode - prepare the mode to be used for a new inode
+  * @idmap:	idmap of the mount the inode was found from
+diff --git a/include/linux/namei.h b/include/linux/namei.h
+index c4436e5c2ba65..3b37b4d61bdc5 100644
+--- a/include/linux/namei.h
++++ b/include/linux/namei.h
+@@ -171,30 +171,6 @@ int start_renaming_two_dentries(struct renamedata *rd,
+ 				struct dentry *old_dentry, struct dentry *new_dentry);
+ void end_renaming(struct renamedata *rd);
+ 
+-/**
+- * mode_strip_umask - handle vfs umask stripping
+- * @dir:	parent directory of the new inode
+- * @mode:	mode of the new inode to be created in @dir
+- *
+- * In most filesystems, umask stripping depends on whether or not the
+- * filesystem supports POSIX ACLs. If the filesystem doesn't support it umask
+- * stripping is done directly in here. If the filesystem does support POSIX
+- * ACLs umask stripping is deferred until the filesystem calls
+- * posix_acl_create().
+- *
+- * Some filesystems (like NFSv4) also want to avoid umask stripping by the
+- * VFS, but don't support POSIX ACLs. Those filesystems can set SB_I_NOUMASK
+- * to get this effect without declaring that they support POSIX ACLs.
+- *
+- * Returns: mode
+- */
+-static inline umode_t __must_check mode_strip_umask(const struct inode *dir, umode_t mode)
+-{
+-	if (!IS_POSIXACL(dir) && !(dir->i_sb->s_iflags & SB_I_NOUMASK))
+-		mode &= ~current_umask();
+-	return mode;
+-}
+-
+ extern int __must_check nd_jump_link(const struct path *path);
+ 
+ static inline void nd_terminate_link(void *name, size_t len, size_t maxlen)
+-- 
+2.54.0 (Apple Git-157)
+
