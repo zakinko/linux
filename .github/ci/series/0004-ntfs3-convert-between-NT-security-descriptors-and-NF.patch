@@ -1,0 +1,790 @@
+From 9eddbff8d2598732f80753d733f317b88fe4da67 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 18 Dec 2026 02:40:29 +0900
+Subject: [PATCH 4/5] ntfs3: convert between NT security descriptors and NFSv4
+ ACLs
+
+An NTFS volume keeps Windows ACLs, which are NFSv4 ACLs in all but
+encoding: ordered allow and deny entries, the same access bits, and
+inheritance flags of the same meaning.  Going through POSIX ACLs loses
+most of that, so nfsd should be able to see them as they are.
+
+Add the conversion on its own, knowing a descriptor only as the bytes
+[MS-DTYP] defines, with the structures and ACE constants of
+fs/smb/common/smbacl.h, so that it does not depend on how ntfs3 stores
+descriptors and can move to fs/ for another filesystem that keeps them.
+Everything is checked as it is read, since the descriptor comes from the
+disk.
+
+Allow, deny and audit entries are converted; the access bits are the
+same numbers, the generic rights are expanded to the file rights they
+stand for, and bits NFSv4 does not have are dropped on reading and
+refused on writing.  INHERITED_ACE and the audit flags have other values
+in NFSv4 and are moved.  Everyone is EVERYONE@, and the descriptor's owner
+and group SIDs are OWNER@ and GROUP@; any other SID is passed as its
+string form, as there is no mapping to a uid.  Entries NFSv4 has no form
+for are not shown, and are kept when the ACL that holds them is replaced.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/Makefile |   1 +
+ fs/ntfs3/ntsd.c   | 712 ++++++++++++++++++++++++++++++++++++++++++++++
+ fs/ntfs3/ntsd.h   |  15 +
+ 3 files changed, 728 insertions(+)
+ create mode 100644 fs/ntfs3/ntsd.c
+ create mode 100644 fs/ntfs3/ntsd.h
+
+diff --git a/fs/ntfs3/Makefile b/fs/ntfs3/Makefile
+index 53bf2c17ac..dbbba47e36 100644
+--- a/fs/ntfs3/Makefile
++++ b/fs/ntfs3/Makefile
+@@ -43,6 +43,7 @@ ntfs3-y :=	attrib.o \
+ 		index.o \
+ 		lznt.o \
+ 		namei.o \
++		ntsd.o \
+ 		record.o \
+ 		run.o \
+ 		super.o \
+diff --git a/fs/ntfs3/ntsd.c b/fs/ntfs3/ntsd.c
+new file mode 100644
+index 0000000000..a67df77e6b
+--- /dev/null
++++ b/fs/ntfs3/ntsd.c
+@@ -0,0 +1,712 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Conversion between a self-relative NT security descriptor and an NFSv4 ACL.
++ *
++ * This knows the descriptor only as the bytes [MS-DTYP] describes, not
++ * where ntfs3 keeps it, so that the same code can serve another filesystem
++ * that stores Windows descriptors.
++ *
++ * Both are lists of allow/deny (or audit/alarm) entries evaluated in order,
++ * and their access bits are the same numbers:
++ *
++ *   NT ([MS-DTYP] 2.4.3, [MS-SMB2] 2.2.13.1.1)  NFSv4 (RFC 8881 6.2.1.3.1)
++ *   0x00000001..0x00000100 file rights          ACE4_READ_DATA..ACE4_WRITE_ATTRIBUTES
++ *   0x00010000..0x00100000 DE RC WD WO SY       ACE4_DELETE..ACE4_SYNCHRONIZE
++ *   GR GW GX GA                                 expanded on read to the
++ *                                               file rights they stand for
++ *   AS 0x01000000, MA 0x02000000, other bits    dropped on read
++ *   -                                           ACE4_WRITE_RETENTION(_HOLD)
++ *                                               and unknown bits: -EINVAL
++ *
++ * Allow, deny and audit are the same type numbers ([MS-DTYP] 2.4.4.1,
++ * RFC 8881 6.2.1.1).  NT reserves SYSTEM_ALARM (3) and gives it no layout,
++ * so an NFSv4 alarm ACE is refused.  NT types other than allow, deny and
++ * audit (alarm, object, callback, label, ...) have no NFSv4 form: they are
++ * not shown, and are kept when the ACL holding them is set.
++ *
++ * The ACE flags differ above 0x08 ([MS-DTYP] 2.4.4.1, RFC 8881 6.2.1.4):
++ *
++ *   NT                              NFSv4
++ *   0x01 OBJECT_INHERIT_ACE         0x01 ACE4_FILE_INHERIT_ACE
++ *   0x02 CONTAINER_INHERIT_ACE      0x02 ACE4_DIRECTORY_INHERIT_ACE
++ *   0x04 NO_PROPAGATE_INHERIT_ACE   0x04 ACE4_NO_PROPAGATE_INHERIT_ACE
++ *   0x08 INHERIT_ONLY_ACE           0x08 ACE4_INHERIT_ONLY_ACE
++ *   0x10 INHERITED_ACE              0x80 ACE4_INHERITED_ACE
++ *   0x40 SUCCESSFUL_ACCESS_ACE_FLAG 0x10 ACE4_SUCCESSFUL_ACCESS_ACE_FLAG
++ *   0x80 FAILED_ACCESS_ACE_FLAG     0x20 ACE4_FAILED_ACCESS_ACE_FLAG
++ *   0x20 (not in [MS-DTYP])         dropped on read
++ *   -                               0x40 ACE4_IDENTIFIER_GROUP: ignored
++ *
++ * The acl attribute of NFSv4.0 is the DACL, without ACE4_INHERITED_ACE
++ * (RFC 8881 6.4.3.2).  The dacl and sacl attributes carry the
++ * auto-inherited, protected and defaulted bits of the descriptor's Control
++ * ([MS-DTYP] 2.4.6) in their flag (RFC 8881 6.4.3.2).
++ *
++ * Who: S-1-1-0 (Everyone) is EVERYONE@, and the descriptor's owner and
++ * group SIDs are OWNER@ and GROUP@.  NT has no ACE for "whoever owns the
++ * file" in the sense of OWNER@: an ACE names the owner's SID, so that is
++ * what OWNER@ is read from and written back as.  CREATOR OWNER (S-1-3-0)
++ * and OWNER RIGHTS (S-1-3-4) are ordinary SIDs here.  Any other SID is
++ * passed as its string form ([MS-DTYP] 2.4.2.1), with no local id; a uid
++ * or gid cannot be written, as there is no SID for it.
++ *
++ * A descriptor without a DACL grants everyone everything ([MS-DTYP]
++ * 2.5.3.2): that reads as one EVERYONE@ entry allowing all.
++ */
++
++#include <linux/ctype.h>
++#include <linux/kernel.h>
++#include <linux/nfs4.h>
++#include <linux/overflow.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++
++#include "../smb/common/smbacl.h"
++#include "ntsd.h"
++
++/* [MS-DTYP] 2.4.6: Revision, and Control as a little-endian u16. */
++#define NTSD_REVISION			1
++#define NTSD_DACL_PRESENT		0x0004	/* DP */
++#define NTSD_DACL_DEFAULTED		0x0008	/* DD */
++#define NTSD_SACL_PRESENT		0x0010	/* SP */
++#define NTSD_SACL_DEFAULTED		0x0020	/* SD */
++#define NTSD_DACL_AUTO_INHERITED	0x0400	/* DI */
++#define NTSD_SACL_AUTO_INHERITED	0x0800	/* SI */
++#define NTSD_DACL_PROTECTED		0x1000	/* PD */
++#define NTSD_SACL_PROTECTED		0x2000	/* PS */
++#define NTSD_SELF_RELATIVE		0x8000	/* SR */
++
++/* [MS-DTYP] 2.4.5: AclRevision. */
++#define NTSD_ACL_REVISION		2
++#define NTSD_ACL_REVISION_DS		4
++
++/* [MS-DTYP] 2.4.2.2: Revision of a SID. */
++#define NTSD_SID_REVISION		1
++
++/* [MS-DTYP] 2.4.3 */
++#define NTSD_GENERIC_READ		0x80000000
++#define NTSD_GENERIC_WRITE		0x40000000
++#define NTSD_GENERIC_EXECUTE		0x20000000
++#define NTSD_GENERIC_ALL		0x10000000
++
++/* [MS-SMB2] 2.2.13.1.1: what the generic rights mean for a file. */
++#define NTSD_FILE_GENERIC_READ		0x00120089
++#define NTSD_FILE_GENERIC_WRITE		0x00120116
++#define NTSD_FILE_GENERIC_EXECUTE	0x001200a0
++#define NTSD_FILE_ALL			0x001f01ff
++
++/* [MS-DTYP] 2.4.2.1: "S-1-", "0x" and 12 digits, and 15 "-" and 10 digits. */
++#define NTSD_SID_STR_MAX	(4 + 14 + SID_MAX_SUB_AUTHORITIES * 11)
++
++/* [MS-DTYP] 2.4.2.4: Everyone. */
++static const struct smb_sid ntsd_everyone = {
++	.revision = NTSD_SID_REVISION,
++	.num_subauth = 1,
++	.authority = { 0, 0, 0, 0, 0, 1 },
++	.sub_auth = { 0 },
++};
++
++#define NTSD_ACE_SID	offsetof(struct smb_ace, sid)
++
++struct ntsd {
++	u16 control;
++	const struct smb_sid *owner;
++	const struct smb_sid *group;
++	const struct smb_acl *dacl;
++	const struct smb_acl *sacl;
++};
++
++static u32 ntsd_sid_len(const struct smb_sid *sid)
++{
++	return CIFS_SID_BASE_SIZE + sid->num_subauth * sizeof(__le32);
++}
++
++/* A SID that lies wholly within @len bytes at @p, or NULL. */
++static const struct smb_sid *ntsd_sid_at(const void *p, size_t len)
++{
++	const struct smb_sid *sid = p;
++
++	if (len < CIFS_SID_BASE_SIZE || sid->revision != NTSD_SID_REVISION ||
++	    sid->num_subauth > SID_MAX_SUB_AUTHORITIES ||
++	    ntsd_sid_len(sid) > len)
++		return NULL;
++	return sid;
++}
++
++static bool ntsd_sid_eq(const struct smb_sid *a, const struct smb_sid *b)
++{
++	return a && b && a->num_subauth == b->num_subauth &&
++	       !memcmp(a, b, ntsd_sid_len(a));
++}
++
++/*
++ * The SID of an allow, deny or audit ACE ([MS-DTYP] 2.4.4.2, 2.4.4.4 and
++ * 2.4.4.10 put it at the same place), or NULL if it does not fit in the ACE.
++ */
++static const struct smb_sid *ntsd_ace_sid(const struct smb_ace *ace)
++{
++	u16 size = le16_to_cpu(ace->size);
++
++	if (size < NTSD_ACE_SID)
++		return NULL;
++	return ntsd_sid_at(&ace->sid, size - NTSD_ACE_SID);
++}
++
++/* An ACL at @off in the descriptor, with each of its ACEs inside it. */
++static int ntsd_acl_at(const u8 *sd, size_t len, u32 off,
++		       const struct smb_acl **res)
++{
++	const struct smb_acl *acl;
++	u16 size, rev, i, n;
++	u32 pos;
++
++	*res = NULL;
++	if (!off)
++		return 0;
++	if (off < sizeof(struct smb_ntsd) || off > len ||
++	    len - off < sizeof(struct smb_acl))
++		return -EINVAL;
++	acl = (const struct smb_acl *)(sd + off);
++	size = le16_to_cpu(acl->size);
++	/* [MS-DTYP] 2.4.5: AclRevision 2 or 4, and Sbz1 zero. */
++	rev = le16_to_cpu(acl->revision);
++	if ((rev != NTSD_ACL_REVISION && rev != NTSD_ACL_REVISION_DS) ||
++	    size < sizeof(struct smb_acl) || size > len - off)
++		return -EINVAL;
++	n = le16_to_cpu(acl->num_aces);
++	pos = sizeof(struct smb_acl);
++	for (i = 0; i < n; i++) {
++		const struct smb_ace *ace = (const void *)acl + pos;
++		u16 asize;
++
++		if (size - pos < offsetof(struct smb_ace, access_req))
++			return -EINVAL;
++		asize = le16_to_cpu(ace->size);
++		if (asize < offsetof(struct smb_ace, access_req) ||
++		    asize > size - pos)
++			return -EINVAL;
++		if (ace->type <= SYSTEM_AUDIT_ACE_TYPE && !ntsd_ace_sid(ace))
++			return -EINVAL;
++		pos += asize;
++	}
++	*res = acl;
++	return 0;
++}
++
++static int ntsd_parse(const void *p, size_t len, struct ntsd *sd)
++{
++	const struct smb_ntsd *h = p;
++	u32 off;
++	int err;
++
++	memset(sd, 0, sizeof(*sd));
++	if (!p)
++		return 0;
++	if (len < sizeof(*h) ||
++	    (le16_to_cpu(h->revision) & 0xff) != NTSD_REVISION)
++		return -EINVAL;
++	sd->control = le16_to_cpu(h->type);
++	if (!(sd->control & NTSD_SELF_RELATIVE))
++		return -EINVAL;
++
++	off = le32_to_cpu(h->osidoffset);
++	if (off) {
++		if (off < sizeof(*h) || off > len)
++			return -EINVAL;
++		sd->owner = ntsd_sid_at(p + off, len - off);
++		if (!sd->owner)
++			return -EINVAL;
++	}
++	off = le32_to_cpu(h->gsidoffset);
++	if (off) {
++		if (off < sizeof(*h) || off > len)
++			return -EINVAL;
++		sd->group = ntsd_sid_at(p + off, len - off);
++		if (!sd->group)
++			return -EINVAL;
++	}
++	if (sd->control & NTSD_DACL_PRESENT) {
++		err = ntsd_acl_at(p, len, le32_to_cpu(h->dacloffset), &sd->dacl);
++		if (err)
++			return err;
++	}
++	if (sd->control & NTSD_SACL_PRESENT) {
++		err = ntsd_acl_at(p, len, le32_to_cpu(h->sacloffset), &sd->sacl);
++		if (err)
++			return err;
++	}
++	return 0;
++}
++
++/* The ACE types of each kind of ACL that both sides define. */
++static bool ntsd_type_ok(enum nfs4_acl_type type, u32 ace_type)
++{
++	if (type == NFS4ACL_SACL)
++		return ace_type == SYSTEM_AUDIT_ACE_TYPE;
++	return ace_type == ACCESS_ALLOWED_ACE_TYPE ||
++	       ace_type == ACCESS_DENIED_ACE_TYPE;
++}
++
++static u32 ntsd_mask_to_nfs4(u32 mask)
++{
++	if (mask & NTSD_GENERIC_READ)
++		mask |= NTSD_FILE_GENERIC_READ;
++	if (mask & NTSD_GENERIC_WRITE)
++		mask |= NTSD_FILE_GENERIC_WRITE;
++	if (mask & NTSD_GENERIC_EXECUTE)
++		mask |= NTSD_FILE_GENERIC_EXECUTE;
++	if (mask & NTSD_GENERIC_ALL)
++		mask |= NTSD_FILE_ALL;
++	return mask & NTSD_FILE_ALL;
++}
++
++static u32 ntsd_flags_to_nfs4(u8 flags, enum nfs4_acl_type type)
++{
++	u32 res = flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE |
++			   NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE);
++
++	if ((flags & INHERITED_ACE) && type != NFS4ACL_ACL)
++		res |= NFS4_ACE_INHERITED_ACE;
++	if (flags & SUCCESSFUL_ACCESS_ACE_FLAG)
++		res |= NFS4_ACE_SUCCESSFUL_ACCESS_ACE_FLAG;
++	if (flags & FAILED_ACCESS_ACE_FLAG)
++		res |= NFS4_ACE_FAILED_ACCESS_ACE_FLAG;
++	return res;
++}
++
++static int ntsd_flags_from_nfs4(u32 flag, u8 *res)
++{
++	if (flag & ~(NFS4_ACE_FILE_INHERIT_ACE | NFS4_ACE_DIRECTORY_INHERIT_ACE |
++		     NFS4_ACE_NO_PROPAGATE_INHERIT_ACE |
++		     NFS4_ACE_INHERIT_ONLY_ACE |
++		     NFS4_ACE_SUCCESSFUL_ACCESS_ACE_FLAG |
++		     NFS4_ACE_FAILED_ACCESS_ACE_FLAG |
++		     NFS4_ACE_IDENTIFIER_GROUP | NFS4_ACE_INHERITED_ACE))
++		return -EINVAL;
++	*res = flag & (NFS4_ACE_FILE_INHERIT_ACE |
++		       NFS4_ACE_DIRECTORY_INHERIT_ACE |
++		       NFS4_ACE_NO_PROPAGATE_INHERIT_ACE |
++		       NFS4_ACE_INHERIT_ONLY_ACE);
++	if (flag & NFS4_ACE_INHERITED_ACE)
++		*res |= INHERITED_ACE;
++	if (flag & NFS4_ACE_SUCCESSFUL_ACCESS_ACE_FLAG)
++		*res |= SUCCESSFUL_ACCESS_ACE_FLAG;
++	if (flag & NFS4_ACE_FAILED_ACCESS_ACE_FLAG)
++		*res |= FAILED_ACCESS_ACE_FLAG;
++	return 0;
++}
++
++/* [MS-DTYP] 2.4.1: the authority is six bytes, most significant first. */
++static u64 ntsd_sid_authority(const struct smb_sid *sid)
++{
++	u64 v = 0;
++	int i;
++
++	for (i = 0; i < NUM_AUTHS; i++)
++		v = (v << 8) | sid->authority[i];
++	return v;
++}
++
++/* [MS-DTYP] 2.4.2.1; @buf has NTSD_SID_STR_MAX + 1 bytes. */
++static int ntsd_sid_to_str(const struct smb_sid *sid, char *buf)
++{
++	u64 auth = ntsd_sid_authority(sid);
++	int len, i;
++
++	if (auth <= U32_MAX)
++		len = sprintf(buf, "S-1-%llu", auth);
++	else
++		len = sprintf(buf, "S-1-0x%012llX", auth);
++	for (i = 0; i < sid->num_subauth; i++)
++		len += sprintf(buf + len, "-%u",
++			       le32_to_cpu(sid->sub_auth[i]));
++	return len;
++}
++
++/* 1*10DIGIT without leading zeros ([MS-DTYP] 2.4.2.1). */
++static int ntsd_dec(const char *s, u32 *v)
++{
++	const char *p;
++
++	if (!s[0] || (s[0] == '0' && s[1]))
++		return -EINVAL;
++	/* Not kstrtou32() alone: it takes a trailing newline. */
++	for (p = s; *p; p++)
++		if (!isdigit(*p))
++			return -EINVAL;
++	return kstrtou32(s, 10, v);
++}
++
++/*
++ * [MS-DTYP] 2.4.2.1, in the case ntsd_sid_to_str() writes it ("S", "0x" and
++ * upper case hex digits), so that a name reads back as it was set.
++ */
++static int ntsd_str_to_sid(const char *str, u32 len, struct smb_sid *sid)
++{
++	char buf[NTSD_SID_STR_MAX + 1], *s = buf, *tok;
++	u64 auth;
++	u32 v;
++	int i;
++
++	if (len < 4 || len > NTSD_SID_STR_MAX || memchr(str, 0, len) ||
++	    memcmp(str, "S-1-", 4))
++		return -EINVAL;
++	memcpy(buf, str + 4, len - 4);
++	buf[len - 4] = 0;
++
++	memset(sid, 0, sizeof(*sid));
++	sid->revision = NTSD_SID_REVISION;
++	tok = strsep(&s, "-");
++	if (tok[0] == '0' && tok[1] == 'x') {
++		/* "0x" 12HEXDIG, only for 2^32 and above. */
++		if (strlen(tok) != 14)
++			return -EINVAL;
++		for (i = 2; i < 14; i++)
++			if (!isdigit(tok[i]) && (tok[i] < 'A' || tok[i] > 'F'))
++				return -EINVAL;
++		if (kstrtou64(tok + 2, 16, &auth) || auth <= U32_MAX)
++			return -EINVAL;
++	} else {
++		if (ntsd_dec(tok, &v))
++			return -EINVAL;
++		auth = v;
++	}
++	for (i = NUM_AUTHS - 1; i >= 0; i--, auth >>= 8)
++		sid->authority[i] = auth & 0xff;
++
++	while ((tok = strsep(&s, "-"))) {
++		if (sid->num_subauth == SID_MAX_SUB_AUTHORITIES ||
++		    ntsd_dec(tok, &v))
++			return -EINVAL;
++		sid->sub_auth[sid->num_subauth++] = cpu_to_le32(v);
++	}
++	/* 1*SubAuthority */
++	return sid->num_subauth ? 0 : -EINVAL;
++}
++
++static const struct smb_acl *ntsd_pick(const struct ntsd *sd,
++				       enum nfs4_acl_type type)
++{
++	return type == NFS4ACL_SACL ? sd->sacl : sd->dacl;
++}
++
++static u32 ntsd_acl_flag(u16 control, enum nfs4_acl_type type)
++{
++	u32 flag = 0;
++
++	if (type == NFS4ACL_DACL) {
++		if (control & NTSD_DACL_AUTO_INHERITED)
++			flag |= NFS4_ACL_AUTO_INHERIT;
++		if (control & NTSD_DACL_PROTECTED)
++			flag |= NFS4_ACL_PROTECTED;
++		if (control & NTSD_DACL_DEFAULTED)
++			flag |= NFS4_ACL_DEFAULTED;
++	} else if (type == NFS4ACL_SACL) {
++		if (control & NTSD_SACL_AUTO_INHERITED)
++			flag |= NFS4_ACL_AUTO_INHERIT;
++		if (control & NTSD_SACL_PROTECTED)
++			flag |= NFS4_ACL_PROTECTED;
++		if (control & NTSD_SACL_DEFAULTED)
++			flag |= NFS4_ACL_DEFAULTED;
++	}
++	return flag;
++}
++
++/*
++ * Fill @ace from @nt, or with @ace NULL only count the bytes its name
++ * needs.  Return that count.
++ */
++static u32 ntsd_ace_to_nfs4(const struct ntsd *sd, const struct smb_ace *nt,
++			    enum nfs4_acl_type type, struct nfs4_ace *ace,
++			    char **strs)
++{
++	const struct smb_sid *sid = ntsd_ace_sid(nt);
++	char buf[NTSD_SID_STR_MAX + 1];
++	int whotype;
++	u32 len = 0;
++
++	if (ntsd_sid_eq(sid, &ntsd_everyone)) {
++		whotype = NFS4_ACL_WHO_EVERYONE;
++	} else if (ntsd_sid_eq(sid, sd->owner)) {
++		whotype = NFS4_ACL_WHO_OWNER;
++	} else if (ntsd_sid_eq(sid, sd->group)) {
++		whotype = NFS4_ACL_WHO_GROUP;
++	} else {
++		whotype = NFS4_ACL_WHO_STRING;
++		len = ntsd_sid_to_str(sid, buf);
++	}
++	if (!ace)
++		return len;
++
++	ace->type = nt->type;
++	ace->flag = ntsd_flags_to_nfs4(nt->flags, type);
++	ace->access_mask = ntsd_mask_to_nfs4(le32_to_cpu(nt->access_req));
++	ace->whotype = whotype;
++	if (whotype == NFS4_ACL_WHO_STRING) {
++		memcpy(*strs, buf, len);
++		ace->who_str = *strs;
++		ace->who_strlen = len;
++		*strs += len;
++	}
++	return len;
++}
++
++/**
++ * ntsd_to_nfs4_acl - read an NFSv4 ACL from an NT security descriptor
++ * @p: the self-relative descriptor, or NULL for none
++ * @len: its length
++ * @type: acl, dacl or sacl
++ *
++ * @p is checked here and may come straight from disk.  The result comes from
++ * kvmalloc(), with the names in the same allocation.
++ *
++ * Return: the ACL, or an ERR_PTR.
++ */
++struct nfs4_acl *ntsd_to_nfs4_acl(const void *p, size_t len,
++				  enum nfs4_acl_type type)
++{
++	const struct smb_acl *ntacl;
++	const struct smb_ace *nt;
++	struct nfs4_acl *acl;
++	struct ntsd sd;
++	size_t names = 0;
++	u32 i, n, naces = 0;
++	char *strs;
++	int err;
++
++	err = ntsd_parse(p, len, &sd);
++	if (err)
++		return ERR_PTR(err);
++	ntacl = ntsd_pick(&sd, type);
++
++	if (!ntacl && type != NFS4ACL_SACL) {
++		/* [MS-DTYP] 2.5.3.2: no DACL, everyone is allowed all. */
++		acl = kvmalloc(struct_size(acl, aces, 1), GFP_NOFS);
++		if (!acl)
++			return ERR_PTR(-ENOMEM);
++		acl->flag = ntsd_acl_flag(sd.control, type);
++		acl->naces = 1;
++		acl->aces[0].type = NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE;
++		acl->aces[0].flag = 0;
++		acl->aces[0].access_mask = NTSD_FILE_ALL;
++		acl->aces[0].whotype = NFS4_ACL_WHO_EVERYONE;
++		return acl;
++	}
++
++	n = ntacl ? le16_to_cpu(ntacl->num_aces) : 0;
++	nt = ntacl ? (const void *)(ntacl + 1) : NULL;
++	for (i = 0; i < n; i++) {
++		if (ntsd_type_ok(type, nt->type)) {
++			names += ntsd_ace_to_nfs4(&sd, nt, type, NULL, NULL);
++			naces++;
++		}
++		nt = (const void *)nt + le16_to_cpu(nt->size);
++	}
++
++	acl = kvmalloc(struct_size(acl, aces, naces) + names, GFP_NOFS);
++	if (!acl)
++		return ERR_PTR(-ENOMEM);
++	acl->flag = ntsd_acl_flag(sd.control, type);
++	acl->naces = naces;
++	strs = (char *)&acl->aces[naces];
++	nt = ntacl ? (const void *)(ntacl + 1) : NULL;
++	for (i = 0, naces = 0; i < n; i++) {
++		if (ntsd_type_ok(type, nt->type))
++			ntsd_ace_to_nfs4(&sd, nt, type, &acl->aces[naces++],
++					 &strs);
++		nt = (const void *)nt + le16_to_cpu(nt->size);
++	}
++	return acl;
++}
++
++static int ntsd_who_to_sid(const struct ntsd *sd, const struct nfs4_ace *ace,
++			   struct smb_sid *sid)
++{
++	const struct smb_sid *from;
++
++	switch (ace->whotype) {
++	case NFS4_ACL_WHO_OWNER:
++		from = sd->owner;
++		break;
++	case NFS4_ACL_WHO_GROUP:
++		from = sd->group;
++		break;
++	case NFS4_ACL_WHO_EVERYONE:
++		from = &ntsd_everyone;
++		break;
++	case NFS4_ACL_WHO_STRING:
++		return ntsd_str_to_sid(ace->who_str, ace->who_strlen, sid);
++	default:
++		/* A uid or gid: there is no SID to write for it. */
++		return -EINVAL;
++	}
++	if (!from)
++		return -EINVAL;
++	memcpy(sid, from, ntsd_sid_len(from));
++	return 0;
++}
++
++/* Copy @len bytes of @from, if any, to *@q; return where they went. */
++static __le32 ntsd_put(void *base, void **q, const void *from, u32 len)
++{
++	u32 off = *q - base;
++
++	if (!from)
++		return 0;
++	memcpy(*q, from, len);
++	*q += len;
++	return cpu_to_le32(off);
++}
++
++/**
++ * ntsd_from_nfs4_acl - make an NT security descriptor with a new ACL
++ * @p: the descriptor now in place, or NULL for none
++ * @len: its length
++ * @type: acl, dacl or sacl
++ * @acl: the ACL to put in it
++ * @new_len: the length of the result
++ *
++ * The owner, the group and the other ACL are kept.  So are the entries of
++ * the ACL replaced that NFSv4 cannot show, after the new ones.
++ *
++ * Return: the new self-relative descriptor from kmalloc(), or an ERR_PTR.
++ */
++void *ntsd_from_nfs4_acl(const void *p, size_t len, enum nfs4_acl_type type,
++			 const struct nfs4_acl *acl, size_t *new_len)
++{
++	const struct smb_acl *old, *keep;
++	const struct smb_ace *nt;
++	struct smb_ntsd *h;
++	struct smb_acl *nacl;
++	struct smb_sid sid;
++	struct ntsd sd;
++	u32 i, n, size, count, keep_size;
++	u16 control;
++	void *res, *q;
++	u8 flags = 0;
++	int err;
++
++	err = ntsd_parse(p, len, &sd);
++	if (err)
++		return ERR_PTR(err);
++	if (type != NFS4ACL_ACL && (acl->flag & ~NFS4_ACL_FLAGS))
++		return ERR_PTR(-EINVAL);
++
++	size = sizeof(struct smb_acl);
++	for (i = 0; i < acl->naces; i++) {
++		const struct nfs4_ace *ace = &acl->aces[i];
++
++		if (!ntsd_type_ok(type, ace->type) ||
++		    (ace->access_mask & ~NTSD_FILE_ALL))
++			return ERR_PTR(-EINVAL);
++		err = ntsd_flags_from_nfs4(ace->flag, &flags);
++		if (!err)
++			err = ntsd_who_to_sid(&sd, ace, &sid);
++		if (err)
++			return ERR_PTR(err);
++		size += NTSD_ACE_SID + ntsd_sid_len(&sid);
++	}
++	count = acl->naces;
++	old = ntsd_pick(&sd, type);
++	n = old ? le16_to_cpu(old->num_aces) : 0;
++	nt = old ? (const void *)(old + 1) : NULL;
++	for (i = 0; i < n; i++) {
++		if (!ntsd_type_ok(type, nt->type)) {
++			size += le16_to_cpu(nt->size);
++			count++;
++		}
++		nt = (const void *)nt + le16_to_cpu(nt->size);
++	}
++	/* [MS-DTYP] 2.4.5: AclSize and AceCount are 16 bits. */
++	if (size > U16_MAX || count > U16_MAX)
++		return ERR_PTR(-E2BIG);
++
++	keep = type == NFS4ACL_SACL ? sd.dacl : sd.sacl;
++	keep_size = keep ? le16_to_cpu(keep->size) : 0;
++	*new_len = sizeof(*h) + size + keep_size +
++		   (sd.owner ? ntsd_sid_len(sd.owner) : 0) +
++		   (sd.group ? ntsd_sid_len(sd.group) : 0);
++	res = kzalloc(*new_len, GFP_NOFS);
++	if (!res)
++		return ERR_PTR(-ENOMEM);
++
++	control = sd.control | NTSD_SELF_RELATIVE;
++	if (type == NFS4ACL_SACL) {
++		control &= ~(NTSD_SACL_AUTO_INHERITED | NTSD_SACL_PROTECTED |
++			     NTSD_SACL_DEFAULTED);
++		control |= NTSD_SACL_PRESENT;
++		if (acl->flag & NFS4_ACL_AUTO_INHERIT)
++			control |= NTSD_SACL_AUTO_INHERITED;
++		if (acl->flag & NFS4_ACL_PROTECTED)
++			control |= NTSD_SACL_PROTECTED;
++		if (acl->flag & NFS4_ACL_DEFAULTED)
++			control |= NTSD_SACL_DEFAULTED;
++	} else if (type == NFS4ACL_DACL) {
++		control &= ~(NTSD_DACL_AUTO_INHERITED | NTSD_DACL_PROTECTED |
++			     NTSD_DACL_DEFAULTED);
++		control |= NTSD_DACL_PRESENT;
++		if (acl->flag & NFS4_ACL_AUTO_INHERIT)
++			control |= NTSD_DACL_AUTO_INHERITED;
++		if (acl->flag & NFS4_ACL_PROTECTED)
++			control |= NTSD_DACL_PROTECTED;
++		if (acl->flag & NFS4_ACL_DEFAULTED)
++			control |= NTSD_DACL_DEFAULTED;
++	} else {
++		control &= ~NTSD_DACL_DEFAULTED;
++		control |= NTSD_DACL_PRESENT;
++	}
++
++	/* The order Windows writes: SACL, DACL, owner, group. */
++	h = res;
++	/* Sbz1 goes with the RM bit of the Control, which is kept. */
++	h->revision = p ? ((const struct smb_ntsd *)p)->revision :
++			  cpu_to_le16(NTSD_REVISION);
++	h->type = cpu_to_le16(control);
++	q = res + sizeof(*h);
++	if (type == NFS4ACL_SACL) {
++		nacl = q;
++		h->sacloffset = cpu_to_le32(q - res);
++		q += size;
++		h->dacloffset = ntsd_put(res, &q, keep, keep_size);
++	} else {
++		h->sacloffset = ntsd_put(res, &q, keep, keep_size);
++		nacl = q;
++		h->dacloffset = cpu_to_le32(q - res);
++		q += size;
++	}
++	if (sd.owner)
++		h->osidoffset = ntsd_put(res, &q, sd.owner,
++					 ntsd_sid_len(sd.owner));
++	if (sd.group)
++		h->gsidoffset = ntsd_put(res, &q, sd.group,
++					 ntsd_sid_len(sd.group));
++
++	nacl->revision = old ? old->revision : cpu_to_le16(NTSD_ACL_REVISION);
++	nacl->size = cpu_to_le16(size);
++	nacl->num_aces = cpu_to_le16(count);
++	q = nacl + 1;
++	for (i = 0; i < acl->naces; i++) {
++		const struct nfs4_ace *ace = &acl->aces[i];
++		struct smb_ace *to = q;
++		u32 slen;
++
++		ntsd_flags_from_nfs4(ace->flag, &flags);
++		ntsd_who_to_sid(&sd, ace, &sid);
++		slen = ntsd_sid_len(&sid);
++		to->type = ace->type;
++		to->flags = flags;
++		to->size = cpu_to_le16(NTSD_ACE_SID + slen);
++		to->access_req = cpu_to_le32(ace->access_mask);
++		memcpy(&to->sid, &sid, slen);
++		q += NTSD_ACE_SID + slen;
++	}
++	nt = old ? (const void *)(old + 1) : NULL;
++	for (i = 0; i < n; i++) {
++		if (!ntsd_type_ok(type, nt->type)) {
++			memcpy(q, nt, le16_to_cpu(nt->size));
++			q += le16_to_cpu(nt->size);
++		}
++		nt = (const void *)nt + le16_to_cpu(nt->size);
++	}
++	return res;
++}
+diff --git a/fs/ntfs3/ntsd.h b/fs/ntfs3/ntsd.h
+new file mode 100644
+index 0000000000..3c9d0b0129
+--- /dev/null
++++ b/fs/ntfs3/ntsd.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Conversion between a self-relative NT security descriptor and an NFSv4 ACL.
++ */
++#ifndef _LINUX_NTFS3_NTSD_H
++#define _LINUX_NTFS3_NTSD_H
++
++#include <linux/nfs4_acl.h>
++
++struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t len,
++				  enum nfs4_acl_type type);
++void *ntsd_from_nfs4_acl(const void *sd, size_t len, enum nfs4_acl_type type,
++			 const struct nfs4_acl *acl, size_t *new_len);
++
++#endif /* _LINUX_NTFS3_NTSD_H */
+-- 
+2.54.0 (Apple Git-157)
+

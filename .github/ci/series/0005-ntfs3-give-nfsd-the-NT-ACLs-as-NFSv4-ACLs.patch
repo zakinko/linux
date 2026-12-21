@@ -1,0 +1,249 @@
+From 73a5aa91f14ca35532701fbe4710b23bc51c8000 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 18 Dec 2026 02:40:40 +0900
+Subject: [PATCH 5/5] ntfs3: give nfsd the NT ACLs as NFSv4 ACLs
+
+nfsd exports an ntfs3 volume with POSIX ACLs, which ntfs3 keeps in EAs
+of its own, apart from the security descriptors in $Secure that Windows
+reads and writes.  A client therefore sees an ACL made from the mode, or
+from those EAs, and never the volume's own.
+
+Implement ->get_nfs4_acl and ->set_nfs4_acl on the descriptor the inode
+names in $Secure.  Setting one makes a new descriptor with the same
+owner, group and other ACL, and puts it in as system.ntfs_security does.
+Reading or writing the SACL takes CAP_FOWNER, as Windows asks for
+SeSecurityPrivilege; not CAP_SYS_ADMIN, which nfsd leaves to all its
+users.  The DACL takes the owner.  An inode whose descriptor is in its
+own record rather than in $Secure, as NTFS before 3.0 kept them, is
+refused, since ntfs3 does not read that.
+
+The POSIX ACLs and the descriptors are not kept in step, so offer NFSv4
+ACLs only where POSIX ACLs are off, on an NTFS 3.x volume mounted with
+acl=0.  Access is still decided by the mode, as before; the ACL is what
+Windows will enforce, and a chmod does not change it.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/file.c    |   2 +
+ fs/ntfs3/namei.c   |   4 ++
+ fs/ntfs3/ntfs_fs.h |   5 ++
+ fs/ntfs3/super.c   |   8 +++
+ fs/ntfs3/xattr.c   | 125 +++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 144 insertions(+)
+
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 6c84a3e1c7..7c8d3bf8b6 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -1586,6 +1586,8 @@ const struct inode_operations ntfs_file_inode_operations = {
+ 	.listxattr	= ntfs_listxattr,
+ 	.get_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
++	.get_nfs4_acl	= ntfs_get_nfs4_acl,
++	.set_nfs4_acl	= ntfs_set_nfs4_acl,
+ 	.fiemap		= ntfs_fiemap,
+ 	.fileattr_get	= ntfs_fileattr_get,
+ 	.fileattr_set	= ntfs_fileattr_set,
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index f4286c6427..8d8016151f 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -543,6 +543,8 @@ const struct inode_operations ntfs_dir_inode_operations = {
+ 	.rename		= ntfs_rename,
+ 	.get_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
++	.get_nfs4_acl	= ntfs_get_nfs4_acl,
++	.set_nfs4_acl	= ntfs_set_nfs4_acl,
+ 	.setattr	= ntfs_setattr,
+ 	.getattr	= ntfs_getattr,
+ 	.listxattr	= ntfs_listxattr,
+@@ -557,6 +559,8 @@ const struct inode_operations ntfs_special_inode_operations = {
+ 	.listxattr	= ntfs_listxattr,
+ 	.get_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
++	.get_nfs4_acl	= ntfs_get_nfs4_acl,
++	.set_nfs4_acl	= ntfs_set_nfs4_acl,
+ 	.fileattr_get	= ntfs_fileattr_get,
+ 	.fileattr_set	= ntfs_fileattr_set,
+ };
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 16e7eab3e1..713a9cd00d 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -980,6 +980,11 @@ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+ #endif
+ 
+ int ntfs_acl_chmod(const struct mnt_idmap *idmap, struct dentry *dentry);
++struct nfs4_acl *ntfs_get_nfs4_acl(const struct mnt_idmap *idmap,
++				   struct dentry *dentry,
++				   enum nfs4_acl_type type);
++int ntfs_set_nfs4_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
++		      enum nfs4_acl_type type, const struct nfs4_acl *acl);
+ ssize_t ntfs_listxattr(struct dentry *dentry, char *buffer, size_t size);
+ extern const struct xattr_handler *const ntfs_xattr_handlers[];
+ 
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 29aabdc8a8..33cbd50553 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -1738,6 +1738,14 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 			goto out;
+ 		}
+ 
++		/*
++		 * The descriptors in $Secure are the volume's own ACLs.  POSIX
++		 * ACLs are kept apart from them in EAs, so offer one or the
++		 * other: NFSv4 ACLs when mounted with acl=0.
++		 */
++		if (!(sb->s_flags & SB_POSIXACL))
++			sb->s_iflags |= SB_I_NFS4ACL | SB_I_NFS41ACL;
++
+ 		/* Load $Extend. */
+ 		err = ntfs_extend_init(sbi);
+ 		if (err) {
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index 7a138e7d0b..59888a26b0 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -13,6 +13,7 @@
+ #include "debug.h"
+ #include "ntfs.h"
+ #include "ntfs_fs.h"
++#include "ntsd.h"
+ 
+ // clang-format off
+ #define SYSTEM_DOS_ATTRIB     "system.dos_attrib"
+@@ -987,6 +988,130 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	return err;
+ }
+ 
++/*
++ * Windows asks for SeSecurityPrivilege to read or write a SACL.  Not
++ * CAP_SYS_ADMIN: nfsd drops only CAP_NFSD_SET for its users, so every
++ * client would have that.
++ */
++static bool ntfs_may_sacl(const struct mnt_idmap *idmap,
++			  const struct inode *inode)
++{
++	return capable_wrt_inode_uidgid(idmap, inode, CAP_FOWNER);
++}
++
++/*
++ * ntfs_get_nfs4_acl - inode_operations::get_nfs4_acl
++ *
++ * The ACL is the inode's security descriptor in $Secure, read as an NFSv4
++ * ACL.  It is not what decides access here: that is still the mode.
++ */
++struct nfs4_acl *ntfs_get_nfs4_acl(const struct mnt_idmap *idmap,
++				   struct dentry *dentry,
++				   enum nfs4_acl_type type)
++{
++	struct ntfs_inode *ni = ntfs_i(d_inode(dentry));
++	struct SECURITY_DESCRIPTOR_RELATIVE *sd = NULL;
++	struct nfs4_acl *acl;
++	size_t sd_size = 0;
++	int err;
++
++	if (type == NFS4ACL_SACL && !ntfs_may_sacl(idmap, d_inode(dentry)))
++		return ERR_PTR(-EPERM);
++
++	/* A descriptor of its own in the record, which ntfs3 does not read. */
++	if (le32_to_cpu(ni->std_security_id) < SECURITY_ID_FIRST)
++		return ERR_PTR(-EOPNOTSUPP);
++	err = ntfs_get_security_by_id(ni->mi.sbi, ni->std_security_id, &sd,
++				      &sd_size);
++	if (err)
++		return ERR_PTR(err);
++	/* An id that $Secure does not have. */
++	if (!sd)
++		return ERR_PTR(-EIO);
++
++	acl = ntsd_to_nfs4_acl(sd, sd_size, type);
++	kfree(sd);
++	if (IS_ERR(acl) && PTR_ERR(acl) == -EINVAL) {
++		ntfs_inode_warn(d_inode(dentry),
++				"incorrect security descriptor id=%u",
++				le32_to_cpu(ni->std_security_id));
++		return ERR_PTR(-EIO);
++	}
++	return acl;
++}
++
++/*
++ * ntfs_set_nfs4_acl - inode_operations::set_nfs4_acl
++ *
++ * A new descriptor keeps the owner, the group and the other ACL of the
++ * old one, and goes into $Secure as system.ntfs_security does.  The mode is
++ * left as it is, as it is the mode that decides access.
++ */
++int ntfs_set_nfs4_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
++		      enum nfs4_acl_type type, const struct nfs4_acl *acl)
++{
++	struct inode *inode = d_inode(dentry);
++	struct ntfs_inode *ni = ntfs_i(inode);
++	struct ntfs_sb_info *sbi = ni->mi.sbi;
++	struct SECURITY_DESCRIPTOR_RELATIVE *sd = NULL;
++	struct ATTR_STD_INFO5 *std;
++	size_t sd_size = 0, new_size;
++	__le32 security_id;
++	bool inserted;
++	void *new_sd;
++	int err;
++
++	if (type == NFS4ACL_SACL) {
++		if (!ntfs_may_sacl(idmap, inode))
++			return -EPERM;
++	} else if (!inode_owner_or_capable(idmap, inode)) {
++		return -EPERM;
++	}
++
++	if (le32_to_cpu(ni->std_security_id) < SECURITY_ID_FIRST)
++		return -EOPNOTSUPP;
++	err = ntfs_get_security_by_id(sbi, ni->std_security_id, &sd, &sd_size);
++	if (err)
++		return err;
++	if (!sd)
++		return -EIO;
++
++	new_sd = ntsd_from_nfs4_acl(sd, sd_size, type, acl, &new_size);
++	kfree(sd);
++	if (IS_ERR(new_sd))
++		return PTR_ERR(new_sd);
++
++	/* What ntfs_get_security_by_id() would read back. */
++	if (new_size > 0x10000) {
++		err = -E2BIG;
++		goto out;
++	}
++
++	err = ntfs_insert_security(sbi, new_sd, new_size, &security_id,
++				   &inserted);
++	if (err)
++		goto out;
++
++	ni_lock(ni);
++	std = ni_std5(ni);
++	if (!std) {
++		err = -EINVAL;
++	} else if (std->security_id != security_id) {
++		std->security_id = security_id;
++		ni->std_security_id = security_id;
++		/* Std attribute always in primary record. */
++		ni->mi.dirty = true;
++	}
++	ni_unlock(ni);
++	if (!err) {
++		inode_set_ctime_current(inode);
++		mark_inode_dirty(inode);
++	}
++out:
++	kfree(new_sd);
++	return err;
++}
++
+ /*
+  * ntfs_save_wsl_perm
+  *
+-- 
+2.54.0 (Apple Git-157)
+
