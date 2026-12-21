@@ -1,0 +1,194 @@
+From b8f874005c7429ea7b604204e85971e5ed633151 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 23:56:40 +0900
+Subject: [PATCH 06/12] smb: move the security descriptor conversion to
+ fs/smb/common
+
+The SMB client holds the same Windows security descriptors as NTFS,
+fetched from the server rather than read from disk, and wants to show
+them as NFSv4 ACLs in the same way.  The conversion was written
+against fs/smb/common/smbacl.h and knows nothing of how NTFS stores a
+descriptor, so move it next to that header as a module of its own,
+which both can use, as smb_compress is shared by the client and the
+server.
+
+No change in what it does.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/Makefile                                     |  1 +
+ fs/ntfs/Kconfig                                 |  1 +
+ fs/ntfs/Makefile                                |  2 +-
+ fs/ntfs/secure.c                                |  2 +-
+ fs/smb/Kconfig                                  |  3 +++
+ fs/smb/Makefile                                 |  1 +
+ fs/smb/common/Makefile                          |  2 ++
+ fs/{ntfs/nfs4acl.c => smb/common/smb_nfs4acl.c} | 12 +++++++++---
+ fs/{ntfs/nfs4acl.h => smb/common/smb_nfs4acl.h} |  6 +++---
+ 9 files changed, 22 insertions(+), 8 deletions(-)
+ rename fs/{ntfs/nfs4acl.c => smb/common/smb_nfs4acl.c} (98%)
+ rename fs/{ntfs/nfs4acl.h => smb/common/smb_nfs4acl.h} (82%)
+
+diff --git a/fs/Makefile b/fs/Makefile
+index 16f1108b64..c5fbb46186 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -87,6 +87,7 @@ obj-$(CONFIG_LOCKD)		+= lockd/
+ obj-$(CONFIG_NLS)		+= nls/
+ obj-y				+= unicode/
+ obj-$(CONFIG_SMBFS)		+= smb/
++obj-$(CONFIG_SMB_NFS4ACL)	+= smb/
+ obj-$(CONFIG_HPFS_FS)		+= hpfs/
+ obj-$(CONFIG_NTFS_FS)		+= ntfs/
+ obj-$(CONFIG_NTFS3_FS)		+= ntfs3/
+diff --git a/fs/ntfs/Kconfig b/fs/ntfs/Kconfig
+index f88f4138f9..b0445d6046 100644
+--- a/fs/ntfs/Kconfig
++++ b/fs/ntfs/Kconfig
+@@ -3,6 +3,7 @@ config NTFS_FS
+ 	tristate "NTFS file system support"
+ 	select NLS
+ 	select FS_IOMAP
++	select SMB_NFS4ACL
+ 	help
+ 	  NTFS is the file system of Microsoft Windows NT, 2000, XP and 2003.
+ 	  This allows you to mount devices formatted with the ntfs file system.
+diff --git a/fs/ntfs/Makefile b/fs/ntfs/Makefile
+index c1443bf189..d5961db840 100644
+--- a/fs/ntfs/Makefile
++++ b/fs/ntfs/Makefile
+@@ -6,7 +6,7 @@ ntfs-y := aops.o attrib.o collate.o dir.o file.o index.o inode.o \
+ 	  mft.o mst.o namei.o runlist.o super.o unistr.o attrlist.o ea.o \
+ 	  upcase.o bitmap.o lcnalloc.o logfile.o reparse.o compress.o \
+ 	  iomap.o debug.o sysctl.o object_id.o bdev-io.o named_stream.o \
+-	  nfs4acl.o secure.o
++	  secure.o
+ 
+ ntfs-$(CONFIG_NTFS_FS_WOF_COMPRESSION) += wof.o \
+ 	lib/decompress_common.o lib/lzx_decompress.o lib/xpress_decompress.o
+diff --git a/fs/ntfs/secure.c b/fs/ntfs/secure.c
+index a20af82a5f..ebd316a75e 100644
+--- a/fs/ntfs/secure.c
++++ b/fs/ntfs/secure.c
+@@ -19,7 +19,7 @@
+ #include "volume.h"
+ #include "mft.h"
+ #include "index.h"
+-#include "nfs4acl.h"
++#include "../smb/common/smb_nfs4acl.h"
+ #include "secure.h"
+ 
+ static __le16 sii_name[] = { cpu_to_le16('$'), cpu_to_le16('S'),
+diff --git a/fs/smb/Kconfig b/fs/smb/Kconfig
+index e549e189ee..134ec8ea65 100644
+--- a/fs/smb/Kconfig
++++ b/fs/smb/Kconfig
+@@ -11,6 +11,9 @@ config SMBFS
+ 	default y if CIFS=y || SMB_SERVER=y
+ 	default m if CIFS=m || SMB_SERVER=m
+ 
++config SMB_NFS4ACL
++	tristate
++
+ config SMB_KUNIT_TESTS
+ 	tristate "KUnit tests for SMB" if !KUNIT_ALL_TESTS
+ 	depends on SMBFS && KUNIT
+diff --git a/fs/smb/Makefile b/fs/smb/Makefile
+index 353b1c2eef..c2f69617ea 100644
+--- a/fs/smb/Makefile
++++ b/fs/smb/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
+ obj-$(CONFIG_SMBFS)		+= common/
++obj-$(CONFIG_SMB_NFS4ACL)	+= common/
+ obj-$(CONFIG_SMBDIRECT)		+= smbdirect/
+ obj-$(CONFIG_CIFS)		+= client/
+ obj-$(CONFIG_SMB_SERVER)	+= server/
+diff --git a/fs/smb/common/Makefile b/fs/smb/common/Makefile
+index f2c6e09d4e..b0593c2e37 100644
+--- a/fs/smb/common/Makefile
++++ b/fs/smb/common/Makefile
+@@ -7,3 +7,5 @@ obj-$(CONFIG_SMBFS) += cifs_md4.o
+ obj-$(CONFIG_SMBFS) += smb_compress.o
+ 
+ smb_compress-y := compress/compress.o compress/lz77.o
++
++obj-$(CONFIG_SMB_NFS4ACL) += smb_nfs4acl.o
+diff --git a/fs/ntfs/nfs4acl.c b/fs/smb/common/smb_nfs4acl.c
+similarity index 98%
+rename from fs/ntfs/nfs4acl.c
+rename to fs/smb/common/smb_nfs4acl.c
+index ac82fea3b0..ce30143f4a 100644
+--- a/fs/ntfs/nfs4acl.c
++++ b/fs/smb/common/smb_nfs4acl.c
+@@ -6,7 +6,7 @@
+  * 2.4.2.2, 2.4.5 and 2.4.4, as fs/smb/common/smbacl.h defines them.  The
+  * NFSv4 ACE is that of RFC 8881 6.2.1.  Nothing here knows where the
+  * descriptor is stored, and everything in it is checked before use: it
+- * comes from disk.
++ * comes from a disk or from a server.
+  *
+  *	NT ([MS-DTYP] 2.4.4.1)		NFSv4 (RFC 8881 6.2.1)
+  *	type
+@@ -57,14 +57,15 @@
+  */
+ 
+ #include <linux/kernel.h>
++#include <linux/module.h>
+ #include <linux/hex.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/overflow.h>
+ #include <linux/nfs4.h>
+ 
+-#include "../smb/common/smbacl.h"
+-#include "nfs4acl.h"
++#include "smbacl.h"
++#include "smb_nfs4acl.h"
+ 
+ /* [MS-DTYP] 2.4.6: Revision, and the Control bits by their position. */
+ #define NTSD_REVISION		1
+@@ -495,6 +496,7 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
+ 	}
+ 	return acl;
+ }
++EXPORT_SYMBOL_GPL(ntsd_to_nfs4_acl);
+ 
+ /* The SID an ACE is to name, in @sid. */
+ static int ntsd_ace_sid(const struct nfs4_ace *ace, const struct ntsd_view *v,
+@@ -734,3 +736,7 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
+ 	*sd_len = len;
+ 	return buf;
+ }
++EXPORT_SYMBOL_GPL(ntsd_from_nfs4_acl);
++
++MODULE_DESCRIPTION("Security descriptors as NFSv4 ACLs");
++MODULE_LICENSE("GPL");
+diff --git a/fs/ntfs/nfs4acl.h b/fs/smb/common/smb_nfs4acl.h
+similarity index 82%
+rename from fs/ntfs/nfs4acl.h
+rename to fs/smb/common/smb_nfs4acl.h
+index 3a6def7686..559cb33fb9 100644
+--- a/fs/ntfs/nfs4acl.h
++++ b/fs/smb/common/smb_nfs4acl.h
+@@ -4,8 +4,8 @@
+  * Nothing here depends on how the descriptor is stored.
+  */
+ 
+-#ifndef _LINUX_NTFS_NFS4ACL_H
+-#define _LINUX_NTFS_NFS4ACL_H
++#ifndef _SMB_NFS4ACL_H
++#define _SMB_NFS4ACL_H
+ 
+ #include <linux/nfs4_acl.h>
+ 
+@@ -15,4 +15,4 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
+ 			 enum nfs4_acl_type type, const struct nfs4_acl *acl,
+ 			 size_t *sd_len);
+ 
+-#endif /* _LINUX_NTFS_NFS4ACL_H */
++#endif /* _SMB_NFS4ACL_H */
+-- 
+2.54.0 (Apple Git-157)
+

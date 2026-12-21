@@ -1,0 +1,84 @@
+name: nfs-ci
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # Only .github: the tree is fetched from kernel.org below.
+          sparse-checkout: .github
+
+      - name: Apply the series to nfsd-testing
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
+          test "$(git rev-parse FETCH_HEAD)" = 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
+          git checkout -q FETCH_HEAD
+          git sparse-checkout disable
+          git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/series/*.patch
+          mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
+          git log --oneline -12
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache \
+            python3-pip qemu-system-x86 nfs-kernel-server nfs4-acl-tools \
+            samba samba-vfs-modules smbclient cifs-utils keyutils libnl-genl-3-200
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          # ksmbd-tools conflicts with samba as a package; unpack it beside.
+          (cd "$RUNNER_TEMP" && apt-get download ksmbd-tools && dpkg-deb -x ksmbd-tools_*.deb ksmbd-root)
+          ls "$RUNNER_TEMP"/ksmbd-root/usr/sbin
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-smb-export-${{ github.run_id }}
+          restore-keys: ccache-smb-export-
+
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig)
+          make -s olddefconfig
+          missing=0
+          for item in $(grep -v '^#' .github/ci/kconfig); do
+            grep -qx "$item" .config || { echo "not set: $item"; missing=1; }
+          done
+          exit $missing
+
+      - name: Build
+        run: |
+          export CCACHE_DIR=~/.cache/ccache CCACHE_MAXSIZE=2G
+          make -s -j$(nproc) CC="ccache gcc" bzImage modules
+          ccache -s | tail -5
+
+      # Saved even when the test fails, so the next build is warm.
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-smb-export-${{ github.run_id }}
+
+      - name: Test
+        run: |
+          vng --run . --user root --cpus 4 --memory 4G \
+            --rwdir "$RUNNER_TEMP" --exec "sh .github/ci/test-smb-export.sh $RUNNER_TEMP" 2>&1 |
+            tee "$RUNNER_TEMP/test.log"
+          echo "pass $(grep -c '^PASS:' "$RUNNER_TEMP/test.log") fail $(grep -c 'FAIL:' "$RUNNER_TEMP/test.log")"
+          if grep -h 'FAIL:' "$RUNNER_TEMP/test.log"; then
+            exit 1
+          fi
+          grep -q 'PASS: no kernel complaint' "$RUNNER_TEMP/test.log" || { echo "no result"; exit 1; }

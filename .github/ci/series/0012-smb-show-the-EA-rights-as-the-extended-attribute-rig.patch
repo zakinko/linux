@@ -1,0 +1,151 @@
+From 70b0828ce600aaaadd290b0a530458abc0360be6 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 22 Dec 2026 02:08:15 +0900
+Subject: [PATCH 12/12] smb: show the EA rights as the extended attribute
+ rights of NFSv4
+
+FILE_READ_EA and FILE_WRITE_EA have the values of
+ACE4_READ_NAMED_ATTRS and ACE4_WRITE_NAMED_ATTRS, so the conversion
+passed them unchanged.  They do not mean the same.  The EA rights guard
+the extended attributes of a file; what NFSv4 calls named attributes
+are like alternate data streams, which Windows guards with
+FILE_READ_DATA and FILE_WRITE_DATA, measured on NTFS both locally and
+over SMB.  draft-ietf-nfsv4-acls-update-06 adds ACE4_READ_EXT_ATTRS
+and ACE4_WRITE_EXT_ATTRS for the former.
+
+Show the EA rights as those, and write them back as the EA rights.
+The named attribute rights have no right of their own in a descriptor;
+drop them when an ACL is set, since the data rights already give the
+streams, and refusing them would refuse the ACLs that clients build
+from their generic read and write.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/common/smb_nfs4acl.c | 66 ++++++++++++++++++++++++++++++++-----
+ 1 file changed, 57 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/common/smb_nfs4acl.c b/fs/smb/common/smb_nfs4acl.c
+index 8ec51eba0c..c57bc1b9a8 100644
+--- a/fs/smb/common/smb_nfs4acl.c
++++ b/fs/smb/common/smb_nfs4acl.c
+@@ -32,15 +32,28 @@
+  *	ignored when set.  RFC 8881 6.4.3.2 keeps ACE4_INHERITED_ACE out of
+  *	the acl attribute, so it is shown in dacl and sacl only.
+  *	mask
+- *	bits 0-8 and 16-20 have the same meaning in both and pass unchanged:
+- *	the file rights of [MS-SMB2] 2.2.13.1.1 and the standard rights of
+- *	[MS-DTYP] 2.4.3 against ACE4_READ_DATA ... ACE4_SYNCHRONIZE.
++ *	bits 0-2 and 5-8 and 16-20 have the same meaning in both and pass
++ *	unchanged: the file rights of [MS-SMB2] 2.2.13.1.1 and the standard
++ *	rights of [MS-DTYP] 2.4.3 against ACE4_READ_DATA ... ACE4_SYNCHRONIZE.
++ *	FILE_READ_EA 0x8 and FILE_WRITE_EA 0x10 have the values of
++ *	ACE4_READ_NAMED_ATTRS and ACE4_WRITE_NAMED_ATTRS but not their
++ *	meaning: they guard extended attributes, while what NFSv4 calls named
++ *	attributes are like alternate data streams, which Windows guards with
++ *	FILE_READ_DATA and FILE_WRITE_DATA.  They are shown as
++ *	ACE4_READ_EXT_ATTRS 0x200000 and ACE4_WRITE_EXT_ATTRS 0x400000 of
++ *	draft-ietf-nfsv4-acls-update-06 section 8.3.1, and written back as
++ *	the EA rights.  ACE4_READ/WRITE_NAMED_ATTRS have no right of their own
++ *	in a descriptor and are dropped when an ACL is set: an ACL with
++ *	READ_DATA already gives the streams.
+  *	GENERIC_READ/WRITE/EXECUTE/ALL are expanded into the file rights
+  *	they stand for, as Windows does when it applies a descriptor.
+  *	MAXIMUM_ALLOWED is dropped: [MS-DTYP] 2.4.3 says to ignore it here.
+- *	ACCESS_SYSTEM_SECURITY and bits 9-15 have no NFSv4 counterpart; the
+- *	ACL is not returned.  ACE4_WRITE_RETENTION and
+- *	ACE4_WRITE_RETENTION_HOLD have no NT counterpart and are refused.
++ *	ACCESS_SYSTEM_SECURITY and bits 9-15 and 21-23 have no NFSv4
++ *	counterpart; the ACL is not returned rather than shown without them.
++ *	ACE4_WRITE_RETENTION, ACE4_WRITE_RETENTION_HOLD and ACE4_SACL_ACCESS
++ *	have no NT counterpart a DACL keeps (Windows drops 0x200000-0x800000
++ *	and ACCESS_SYSTEM_SECURITY from a DACL), and are refused rather than
++ *	stored where they would be lost.
+  *	who
+  *	S-1-1-0 (Everyone) is EVERYONE@.  Any other SID is the local id the
+  *	user's struct ntsd_idmap gives for it, or else its string form,
+@@ -110,6 +123,23 @@
+ 				 NFS4_ACE_READ_ACL | NFS4_ACE_SYNCHRONIZE)
+ #define NTSD_FILE_ALL_ACCESS	NFS4_ACE_MASK_ALL	/* 0x1f01ff */
+ 
++/* [MS-SMB2] 2.2.13.1.1 */
++#define NTSD_FILE_READ_EA	0x00000008U
++#define NTSD_FILE_WRITE_EA	0x00000010U
++
++/* draft-ietf-nfsv4-acls-update-06 8.3.1 */
++#define NTSD_ACE4_READ_EXT_ATTRS	0x00200000U
++#define NTSD_ACE4_WRITE_EXT_ATTRS	0x00400000U
++
++/* The NFSv4 bits with the values of the EA rights, as u32 */
++#define NTSD_NAMED_ATTRS	((u32)(NFS4_ACE_READ_NAMED_ATTRS | \
++				       NFS4_ACE_WRITE_NAMED_ATTRS))
++
++/* What an NFSv4 mask may hold here, see above. */
++#define NTSD_NFS4_MASK		(((u32)NFS4_ACE_MASK_ALL & ~NTSD_NAMED_ATTRS) | \
++				 NTSD_ACE4_READ_EXT_ATTRS | \
++				 NTSD_ACE4_WRITE_EXT_ATTRS)
++
+ #define NTSD_ACE_FLAGS		(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | \
+ 				 NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE | \
+ 				 INHERITED_ACE | SUCCESSFUL_ACCESS_ACE_FLAG | \
+@@ -384,6 +414,12 @@ static int ntsd_ace_to_nfs4(const struct smb_ace *ace, enum nfs4_acl_type type,
+ 		mask |= NTSD_FILE_ALL_ACCESS;
+ 	if (mask & ~NFS4_ACE_MASK_ALL)
+ 		return -EOPNOTSUPP;
++	/* The EA rights, see above, also where the generic rights gave them. */
++	if (mask & NTSD_FILE_READ_EA)
++		mask |= NTSD_ACE4_READ_EXT_ATTRS;
++	if (mask & NTSD_FILE_WRITE_EA)
++		mask |= NTSD_ACE4_WRITE_EXT_ATTRS;
++	mask &= ~(NTSD_FILE_READ_EA | NTSD_FILE_WRITE_EA);
+ 
+ 	/* Room for the string is counted even where the id will be found. */
+ 	if (ntsd_sid_equal(sid, &ntsd_everyone)) {
+@@ -492,7 +528,7 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
+ 		if (naces) {
+ 			acl->aces[0].type = NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE;
+ 			acl->aces[0].flag = 0;
+-			acl->aces[0].access_mask = NFS4_ACE_MASK_ALL;
++			acl->aces[0].access_mask = NTSD_NFS4_MASK;
+ 			acl->aces[0].whotype = NFS4_ACL_WHO_EVERYONE;
+ 			acl->aces[0].who_uid = INVALID_UID;
+ 		}
+@@ -517,6 +553,18 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
+ }
+ EXPORT_SYMBOL_GPL(ntsd_to_nfs4_acl);
+ 
++/* The NT rights of an NFSv4 mask, see the top of the file. */
++static u32 ntsd_mask_to_nt(u32 mask)
++{
++	u32 nt = mask & (u32)NFS4_ACE_MASK_ALL & ~NTSD_NAMED_ATTRS;
++
++	if (mask & NTSD_ACE4_READ_EXT_ATTRS)
++		nt |= NTSD_FILE_READ_EA;
++	if (mask & NTSD_ACE4_WRITE_EXT_ATTRS)
++		nt |= NTSD_FILE_WRITE_EA;
++	return nt;
++}
++
+ /* The SID an ACE is to name, in @sid. */
+ static int ntsd_ace_sid(const struct nfs4_ace *ace, const struct ntsd_view *v,
+ 			const struct ntsd_idmap *map, struct smb_sid *sid)
+@@ -592,7 +640,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
+ 		default:
+ 			return -EINVAL;
+ 		}
+-		if (ace->access_mask & ~NFS4_ACE_MASK_ALL)
++		if (ace->access_mask & ~(NTSD_NFS4_MASK | NTSD_NAMED_ATTRS))
+ 			return -EINVAL;
+ 		if (ace->flag & ~(NTSD_INHERIT_FLAGS | NFS4_ACE_INHERITED_ACE |
+ 				  NFS4_ACE_SUCCESSFUL_ACCESS_ACE_FLAG |
+@@ -619,7 +667,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
+ 			nt->type = ace->type;
+ 			nt->flags = flags;
+ 			nt->size = cpu_to_le16(ace_size);
+-			nt->access_req = cpu_to_le32(ace->access_mask);
++			nt->access_req = cpu_to_le32(ntsd_mask_to_nt(ace->access_mask));
+ 			memcpy(&nt->sid, &sid, NTSD_SID_LEN(sid.num_subauth));
+ 		}
+ 		size += ace_size;
+-- 
+2.54.0 (Apple Git-157)
+

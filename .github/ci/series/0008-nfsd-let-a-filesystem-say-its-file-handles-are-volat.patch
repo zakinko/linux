@@ -1,0 +1,151 @@
+From b57263b1a5c0f5e2181e5e410da3af9c539cd8ca Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 23:58:18 +0900
+Subject: [PATCH 08/12] nfsd: let a filesystem say its file handles are
+ volatile
+
+A filesystem that cannot find an object from an identifier alone can
+still be exported, by putting something in the handle that leads to
+the object, such as its path.  Such a handle may stop resolving while
+the object is still there: a rename elsewhere is enough.  NFSv4 has a
+name for this.  RFC 8881 section 4.2.3 lets the server mark its
+handles volatile, and asks it to answer NFS4ERR_FHEXPIRED for a handle
+that no longer works, keeping NFS4ERR_STALE for an object known to be
+removed; the client can then look the name up again (section 4.4).
+
+nfsd always says the handles are persistent, apart from subtree
+checking, and always answers STALE.  Add EXPORT_OP_VOLATILE_FH.  On
+such an export fh_expire_type says FH4_VOLATILE_ANY, with
+FH4_NOEXPIRE_WITH_OPEN unless subtree checking can expire a handle of
+an open file that is renamed, and a handle that does not resolve is
+FHEXPIRED.  The filesystem cannot tell a removal from a rename, which
+is why its handles are volatile, so every such failure is FHEXPIRED.
+NFSv2 and NFSv3 have no such error and are unchanged.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ Documentation/filesystems/nfs/exporting.rst | 12 ++++++++++++
+ fs/nfsd/nfs4xdr.c                           | 12 +++++++++++-
+ fs/nfsd/nfserr.h                            |  1 +
+ fs/nfsd/nfsfh.c                             | 11 +++++++++++
+ include/linux/exportfs.h                    | 14 ++++++++++++++
+ 5 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/filesystems/nfs/exporting.rst b/Documentation/filesystems/nfs/exporting.rst
+index 4aa59b0bf2..765afc1c88 100644
+--- a/Documentation/filesystems/nfs/exporting.rst
++++ b/Documentation/filesystems/nfs/exporting.rst
+@@ -207,6 +207,18 @@ following flags are defined:
+     way should set EXPORT_OP_FLUSH_ON_CLOSE so that NFSD knows to skip
+     waiting for writeback when closing such files.
+ 
++  EXPORT_OP_VOLATILE_FH - Filehandles may expire
++    Some filesystems cannot find an object from an identifier alone, and
++    their filehandles carry something that can change while the object
++    stays, such as its path.  A filehandle of such a filesystem may stop
++    resolving, except while the object is open: an open file keeps its
++    inode, and fh_to_dentry finds it there.  NFSD then advertises the
++    handles as volatile (FH4_VOLATILE_ANY and, without subtree checking,
++    FH4_NOEXPIRE_WITH_OPEN, RFC 8881 section 4.2.3) and reports a handle
++    that does not resolve as NFS4ERR_FHEXPIRED rather than NFS4ERR_STALE,
++    since the filesystem cannot tell whether the object was removed.
++    NFSv2 and NFSv3 have no such error and still see a stale handle.
++
+ Signed Filehandles
+ ------------------
+ 
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index af379068b3..7893f3a799 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -3455,10 +3455,20 @@ static __be32 nfsd4_encode_fattr4_type(struct xdr_stream *xdr,
+ static __be32 nfsd4_encode_fattr4_fh_expire_type(struct xdr_stream *xdr,
+ 						 const struct nfsd4_fattr_args *args)
+ {
++	const struct export_operations *ops =
++		args->exp->ex_path.dentry->d_sb->s_export_op;
++	bool subtree = !(args->exp->ex_flags & NFSEXP_NOSUBTREECHECK);
+ 	u32 mask;
+ 
++	/* RFC 8881 4.2.3 */
+ 	mask = NFS4_FH_PERSISTENT;
+-	if (!(args->exp->ex_flags & NFSEXP_NOSUBTREECHECK))
++	if (exportfs_volatile_fh(ops)) {
++		mask |= NFS4_FH_VOLATILE_ANY;
++		/* A rename moves an open file out of its parent's subtree. */
++		if (!subtree)
++			mask |= NFS4_FH_NOEXPIRE_WITH_OPEN;
++	}
++	if (subtree)
+ 		mask |= NFS4_FH_VOL_RENAME;
+ 	return nfsd4_encode_uint32_t(xdr, mask);
+ }
+diff --git a/fs/nfsd/nfserr.h b/fs/nfsd/nfserr.h
+index 155a7fa88d..e5bff462b1 100644
+--- a/fs/nfsd/nfserr.h
++++ b/fs/nfsd/nfserr.h
+@@ -68,6 +68,7 @@
+ #define	nfserr_not_same			cpu_to_be32(NFS4ERR_NOT_SAME)
+ #define nfserr_lock_range		cpu_to_be32(NFS4ERR_LOCK_RANGE)
+ #define	nfserr_restorefh		cpu_to_be32(NFS4ERR_RESTOREFH)
++#define	nfserr_fhexpired		cpu_to_be32(NFS4ERR_FHEXPIRED)
+ #define	nfserr_attrnotsupp		cpu_to_be32(NFS4ERR_ATTRNOTSUPP)
+ #define	nfserr_bad_xdr			cpu_to_be32(NFS4ERR_BADXDR)
+ #define	nfserr_openmode			cpu_to_be32(NFS4ERR_OPENMODE)
+diff --git a/fs/nfsd/nfsfh.c b/fs/nfsd/nfsfh.c
+index 9faecec08d..57856bc2b5 100644
+--- a/fs/nfsd/nfsfh.c
++++ b/fs/nfsd/nfsfh.c
+@@ -344,6 +344,17 @@ static __be32 nfsd_set_fh_dentry(struct svc_rqst *rqstp, struct net *net,
+ 			default:
+ 				dentry = ERR_PTR(-ESTALE);
+ 			}
++			/*
++			 * RFC 8881 4.2.3: STALE is for an object known to be
++			 * removed.  A filesystem with volatile handles cannot
++			 * know that, which is why they are volatile.
++			 */
++			if (PTR_ERR(dentry) == -ESTALE &&
++			    fhp->fh_maxsize == NFS4_FHSIZE &&
++			    exportfs_volatile_fh(exp->ex_path.dentry->d_sb->s_export_op)) {
++				error = nfserr_fhexpired;
++				goto out;
++			}
+ 		}
+ 	}
+ 
+diff --git a/include/linux/exportfs.h b/include/linux/exportfs.h
+index c835bc64f4..abbc6f4111 100644
+--- a/include/linux/exportfs.h
++++ b/include/linux/exportfs.h
+@@ -294,6 +294,7 @@ struct export_operations {
+ 						*/
+ #define EXPORT_OP_FLUSH_ON_CLOSE	(0x20) /* fs flushes file data on close */
+ #define EXPORT_OP_NOLOCKS		(0x40) /* no file locking support */
++#define EXPORT_OP_VOLATILE_FH		(0x80) /* fh may expire, not while open */
+ 	unsigned long	flags;
+ 
+ #ifdef CONFIG_EXPORTFS_BLOCK_OPS
+@@ -313,6 +314,19 @@ exportfs_cannot_lock(const struct export_operations *export_ops)
+ 	return export_ops->flags & EXPORT_OP_NOLOCKS;
+ }
+ 
++/**
++ * exportfs_volatile_fh() - check if file handles of an export may expire
++ * @export_ops:	the nfs export operations to check
++ *
++ * Returns true if a file handle may stop resolving while its object is
++ * still there, except while the object is open.
++ */
++static inline bool
++exportfs_volatile_fh(const struct export_operations *export_ops)
++{
++	return export_ops->flags & EXPORT_OP_VOLATILE_FH;
++}
++
+ extern int exportfs_encode_inode_fh(struct inode *inode, struct fid *fid,
+ 				    int *max_len, struct inode *parent,
+ 				    int flags);
+-- 
+2.54.0 (Apple Git-157)
+

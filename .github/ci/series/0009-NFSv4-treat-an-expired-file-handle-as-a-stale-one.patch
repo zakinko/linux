@@ -1,0 +1,40 @@
+From 7554308781a16da3f4c1ef8429e6ec3158e97dc6 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 23:58:25 +0900
+Subject: [PATCH 09/12] NFSv4: treat an expired file handle as a stale one
+
+A server with volatile file handles answers NFS4ERR_FHEXPIRED for a
+handle it can no longer resolve, and RFC 8881 section 4.4 asks the
+client to recover by looking the name up again.  The client maps the
+error to EIO, so the application sees an I/O error where looking the
+name up once more would have worked.
+
+Return ESTALE instead.  The VFS already answers ESTALE by walking the
+path again with LOOKUP_REVAL, from the names in the dcache, which is
+the recovery the RFC describes.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs/nfs4proc.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
+index bdf64e2fef..0a231ea8a6 100644
+--- a/fs/nfs/nfs4proc.c
++++ b/fs/nfs/nfs4proc.c
+@@ -194,6 +194,12 @@ static int nfs4_map_errors(int err)
+ 		return -EBUSY;
+ 	case -NFS4ERR_NOT_SAME:
+ 		return -ENOTSYNC;
++	case -NFS4ERR_FHEXPIRED:
++		/*
++		 * RFC 8881 4.4: look the name up again.  The VFS does that
++		 * for ESTALE, from the names in the dcache.
++		 */
++		return -ESTALE;
+ 	case -ENETDOWN:
+ 	case -ENETUNREACH:
+ 		break;
+-- 
+2.54.0 (Apple Git-157)
+

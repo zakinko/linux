@@ -1,0 +1,98 @@
+name: warn
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # Only .github: the tree is fetched from kernel.org below.
+          sparse-checkout: .github
+
+      - name: Fetch nfsd-testing
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
+          test "$(git rev-parse FETCH_HEAD)" = 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
+          git checkout -q FETCH_HEAD
+          git sparse-checkout disable
+          mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev sparse python3-pip perl
+          sudo pip3 install --break-system-packages virtme-ng
+
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/gh/ci/kconfig")
+          scripts/config -d WERROR
+          make -s olddefconfig
+          make -s -j$(nproc) prepare
+
+      - name: Warnings before and after the series
+        run: |
+          T="$RUNNER_TEMP"
+          common="fs/ntfs/secure.o fs/smb/client/export.o fs/smb/client/cifsacl.o fs/smb/client/cifsfs.o fs/nfsd/nfsfh.o fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o"
+          run() {
+            tag=$1
+            for w in 1 2 3; do
+              rm -f $objs
+              make -k -j$(nproc) W=$w $objs > "$T/$tag-W$w.log" 2>&1 || true
+              ls $objs > /dev/null || { grep -E "error|rror:" -A3 "$T/$tag-W$w.log" | head -60; exit 1; }
+            done
+            rm -f $objs
+            make -k -j$(nproc) C=2 $objs > "$T/$tag-sparse.log" 2>&1 || true
+            ls $objs > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
+            scripts/kernel-doc -none -Wall $kdoc > "$T/$tag-kdoc.log" 2>&1 || true
+            # The conversion moved; its warnings are compared by its new name.
+            sed -i 's#fs/ntfs/nfs4acl\.\([ch]\)#fs/smb/common/smb_nfs4acl.\1#' "$T"/$tag-*.log
+          }
+          git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/000[1-5]-*.patch
+          objs="$common fs/ntfs/nfs4acl.o"
+          kdoc="fs/ntfs/nfs4acl.c fs/ntfs/nfs4acl.h fs/smb/client/export.c fs/smb/client/cifsacl.c include/linux/exportfs.h fs/nfsd/nfsfh.c"
+          run base
+          git -c user.name=ci -c user.email=ci@invalid am -q $(ls "$T"/gh/ci/series/*.patch | tail -n +6)
+          git log --oneline -12
+          # No longer behind BROKEN.
+          scripts/config -e CIFS_NFSD_EXPORT
+          make -s olddefconfig
+          grep -qx CONFIG_CIFS_NFSD_EXPORT=y .config || { echo "CIFS_NFSD_EXPORT not set"; exit 1; }
+          objs="$common fs/smb/common/smb_nfs4acl.o"
+          kdoc="fs/smb/common/smb_nfs4acl.c fs/smb/common/smb_nfs4acl.h fs/smb/client/export.c fs/smb/client/cifsacl.c include/linux/exportfs.h fs/nfsd/nfsfh.c"
+          run new
+          scripts/checkpatch.pl --strict $(ls "$T"/gh/ci/series/*.patch | tail -n +6) || true
+          make -s -j$(nproc) fs/smb/ fs/ntfs/ fs/nfsd/ fs/nfs/ > "$T/build.log" 2>&1 || { tail -40 "$T/build.log"; exit 1; }
+          echo "fs/smb fs/ntfs fs/nfsd fs/nfs built"
+          fail=0
+          for k in W1 W2 W3 sparse kdoc; do
+            # Line numbers move with the series; compare the rest.
+            for t in base new; do
+              grep -E 'warning:|error:' "$T/$t-$k.log" |
+                sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/' |
+                sed -E 's#fs/ntfs/\.\./smb/common/#fs/smb/common/#; s/__compiletime_assert_[0-9]+/__compiletime_assert_N/' |
+                sort -u > "$T/$t-$k"
+            done
+            n=$(comm -13 "$T/base-$k" "$T/new-$k" | wc -l)
+            echo "== $k: base $(wc -l < "$T/base-$k") new $(wc -l < "$T/new-$k") added $n"
+            comm -13 "$T/base-$k" "$T/new-$k" | sed 's/^/ADDED: /'
+            comm -13 "$T/base-$k" "$T/new-$k" | while IFS= read -r w; do
+              f=${w%%:*}; m=${w#*warning: }; m=${m#*error: }
+              grep -F -- "$f:" "$T/new-$k.log" | grep -F -- "$m" | sed 's/^/  AT: /'
+            done | sort -u
+            [ "$n" = 0 ] || fail=1
+          done
+          exit $fail
