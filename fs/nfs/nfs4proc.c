@@ -194,6 +194,12 @@ static int nfs4_map_errors(int err)
 		return -EBUSY;
 	case -NFS4ERR_NOT_SAME:
 		return -ENOTSYNC;
+	case -NFS4ERR_FHEXPIRED:
+		/*
+		 * RFC 8881 4.4: look the name up again.  The VFS does that
+		 * for ESTALE, from the names in the dcache.
+		 */
+		return -ESTALE;
 	case -ENETDOWN:
 	case -ENETUNREACH:
 		break;
