@@ -1,0 +1,78 @@
+From 7a9658060deaef8871b4263d5c0459c3e98860e4 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 21:47:24 +0900
+Subject: [PATCH] NFSv4.2: return EOPNOTSUPP, not ENOTSUPP, from the xattr
+ operations
+
+A server that does not support an extended attribute operation on an
+object answers NFS4ERR_NOTSUPP, which the client decodes to -ENOTSUPP.
+The four xattr procedures hand that straight up, so setfattr on such a
+file reports "Unknown error 524".  When the mount is re-exported, nfsd
+gets the same value, warns of a non-standard errno and returns
+NFS4ERR_IO to its own client.
+
+f2fs mounted nouser_xattr is one such server filesystem: it has user.*
+handlers, so nfsd advertises xattr support, but they refuse with
+-EOPNOTSUPP.
+
+Turn -ENOTSUPP into -EOPNOTSUPP in nfs42_proc_getxattr(),
+nfs42_proc_setxattr(), nfs42_proc_listxattrs() and
+nfs42_proc_removexattr(), as nfs42_proc_llseek() and the other
+NFSv4.2 operations already do.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs/nfs42proc.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/fs/nfs/nfs42proc.c b/fs/nfs/nfs42proc.c
+index 09b4a6ecad..df08660bca 100644
+--- a/fs/nfs/nfs42proc.c
++++ b/fs/nfs/nfs42proc.c
+@@ -1638,6 +1638,10 @@ ssize_t nfs42_proc_getxattr(struct inode *inode, const char *name,
+ 			pages, np * PAGE_SIZE);
+ 		if (err >= 0)
+ 			break;
++		if (err == -ENOTSUPP) {
++			err = -EOPNOTSUPP;
++			break;
++		}
+ 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
+ 				&exception);
+ 	} while (exception.retry);
+@@ -1660,6 +1664,10 @@ int nfs42_proc_setxattr(struct inode *inode, const char *name,
+ 		err = _nfs42_proc_setxattr(inode, name, buf, buflen, flags);
+ 		if (!err)
+ 			break;
++		if (err == -ENOTSUPP) {
++			err = -EOPNOTSUPP;
++			break;
++		}
+ 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
+ 				&exception);
+ 	} while (exception.retry);
+@@ -1678,6 +1686,10 @@ ssize_t nfs42_proc_listxattrs(struct inode *inode, void *buf,
+ 		    cookiep, eofp);
+ 		if (err >= 0)
+ 			break;
++		if (err == -ENOTSUPP) {
++			err = -EOPNOTSUPP;
++			break;
++		}
+ 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
+ 				&exception);
+ 	} while (exception.retry);
+@@ -1694,6 +1706,10 @@ int nfs42_proc_removexattr(struct inode *inode, const char *name)
+ 		err = _nfs42_proc_removexattr(inode, name);
+ 		if (!err)
+ 			break;
++		if (err == -ENOTSUPP) {
++			err = -EOPNOTSUPP;
++			break;
++		}
+ 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
+ 				&exception);
+ 	} while (exception.retry);
+-- 
+2.54.0 (Apple Git-157)
+
