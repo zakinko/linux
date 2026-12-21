@@ -29,6 +29,8 @@ jobs:
           git sparse-checkout disable
           git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/series/*.patch
           mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
+          cp .github/ci/smb_nfs4acl_ci_test.c fs/smb/common/
+          echo 'obj-$(CONFIG_SMB_NFS4ACL) += smb_nfs4acl_ci_test.o' >> fs/smb/common/Makefile
           git log --oneline -12
 
       - name: Install packages

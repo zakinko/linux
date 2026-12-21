@@ -1,4 +1,4 @@
-import errno, os, struct, subprocess, sys
+import errno, os, struct, subprocess, sys, time
 
 C, SH, SM, SCONF, VER, SRV = sys.argv[1:7]
 V4 = VER != '3'
@@ -154,6 +154,93 @@ if sz == 3:
     print('INFO: %s v%s replaced file: old handle still names the old file'
           % (SRV, VER))
 os.close(fd)
+
+# Handles made up from the SMB mount's own, through open_by_handle_at()
+# there: what nfsd would be given by a client.  Once per server.
+if VER == '4.2':
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def n2h(path):
+        buf = ctypes.create_string_buffer(8 + 128)
+        struct.pack_into('I', buf, 0, 128)
+        mid = ctypes.c_int()
+        if libc.name_to_handle_at(-100, path.encode(), buf,
+                                  ctypes.byref(mid), 0):
+            raise OSError(ctypes.get_errno(), 'name_to_handle_at')
+        n, t = struct.unpack_from('Ii', buf, 0)
+        return t, buf.raw[8:8 + n]
+
+    def h2fd(t, fh):
+        mfd = os.open(SM, os.O_RDONLY | os.O_DIRECTORY)
+        buf = ctypes.create_string_buffer(struct.pack('Ii', len(fh), t) + fh)
+        fd = libc.open_by_handle_at(mfd, buf, os.O_RDONLY)
+        e = ctypes.get_errno()
+        os.close(mfd)
+        if fd < 0:
+            raise OSError(e, os.strerror(e))
+        return fd
+
+    def h2(t, fh):
+        def f():
+            os.close(h2fd(t, fh))
+        return err(f)
+
+    # A path through a regular file: "file/x", with a number nothing has.
+    wr(SM + '/' + tag('hf'), b'f')
+    t, fh = n2h(SM + '/' + tag('hf'))
+    path = (tag('hf') + '/x').encode()
+    path += b'\0' * (-len(path) % 4)
+    bad = struct.pack('<4I', 0xfffffff1, 0xfffffff2, 1, 2) + path
+    e = h2(t, bad)
+    ok('handle with a path through a regular file is ESTALE',
+       e == errno.ESTALE, os.strerror(e) if e else 'success')
+
+    # An open file whose name went away while it was open: another SMB
+    # client renames it, and a lookup of the old name unhashes the dentry
+    # the open file holds.  The handle must still find it.
+    p = SM + '/' + tag('ho')
+    wr(p, b'open')
+    with open(p, 'rb') as f:
+        t, fh = n2h(p)
+        r = subprocess.run(['smbclient'] + SCONF.split() + ['-m', 'SMB3',
+                           '//127.0.0.1/share', '-U', 'root%pw', '-c',
+                           'rename %s %s' % (tag('ho'), tag('ho2'))],
+                           capture_output=True, text=True)
+        e0 = err(lambda: os.stat(p))
+        print('INFO: %s open file renamed by another client: smbclient %d,'
+              ' old name %s' % (SRV, r.returncode,
+                                os.strerror(e0) if e0 else 'still there'))
+        drop()
+        e = h2(t, fh)
+        ok('open file whose name went away: handle still resolves', e == 0,
+           os.strerror(e) if e else '')
+
+# The SMB server stops for a while: a handle of a cached file must not
+# turn stale, but wait for it (NFS4ERR_DELAY) and work once it is back.
+if VER == '4.2' and SRV == 'samba':
+    import threading
+    p = C + '/' + tag('down')
+    wr(p, b'd')
+    fd = os.open(p, os.O_PATH)
+    os.stat(SM + '/' + tag('down'))
+    subprocess.run(['pkill', '-x', 'smbd'])
+    time.sleep(1)
+    res = {}
+    th = threading.Thread(target=lambda: res.update(e=err(lambda: os.fstat(fd))))
+    th.start()
+    e0 = err(lambda: os.stat(SM + '/' + tag('down')))
+    print('INFO: samba stopped: stat on the SMB mount gives %s' %
+          (os.strerror(e0) if e0 else 'success'))
+    th.join(20)
+    early = res.get('e')
+    subprocess.run(['smbd'] + SCONF.split() + ['-D'])
+    th.join(240)
+    e = res.get('e', -1)
+    ok('server stopped: NFS waits instead of ESTALE, then works',
+       early is None and e == 0,
+       'during the outage: %s, after: %s' % (early, e))
+    os.close(fd)
 
 if not V4:
     sys.exit(0)

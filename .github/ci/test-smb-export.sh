@@ -11,6 +11,15 @@ mkdir -p $B
 mount -t tmpfs tmpfs $B
 mkdir -p $B/share $B/kshare $B/ksmbd $B/samba/private $B/samba/lock $B/samba/state $B/samba/cache \
     $B/samba/pid $B/samba/ncalrpc $B/s $B/c
+# The KUnit suite the workflow builds in ran at boot.
+if dmesg | grep -q 'not ok .* smb_nfs4acl_ci'; then
+    dmesg | sed -n '/smb_nfs4acl_ci/,/ok .* smb_nfs4acl_ci/p' | head -60
+    echo "FAIL: kunit smb_nfs4acl_ci"
+elif dmesg | grep -q 'ok .* smb_nfs4acl_ci'; then
+    echo "PASS: kunit smb_nfs4acl_ci"
+else
+    echo "FAIL: kunit smb_nfs4acl_ci did not run"
+fi
 dmesg -C
 cat > $B/samba/smb.conf <<CONF
 [global]
