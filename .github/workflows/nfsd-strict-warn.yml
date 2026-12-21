@@ -1,0 +1,59 @@
+name: nfsd no_owner_override warnings
+on:
+  push:
+    branches: [nfsd-strict-access-20261221]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends build-essential bc bison flex \
+            libelf-dev libssl-dev sparse ccache python3-ply python3-git codespell
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: nfsd-warn-ccache-${{ github.sha }}
+          restore-keys: nfsd-warn-ccache-
+      - name: checkpatch --strict
+        run: |
+          base=$(git log --format=%H -1 --grep='^NFSD: Add a no_owner_override' )~1
+          echo "base $base"; echo "$base" > base
+          git format-patch -q -o p $base..HEAD -- ':!.github'
+          ./scripts/checkpatch.pl --strict --codespell p/*.patch
+      - name: Warnings in the touched files, before and after
+        run: |
+          base=$(cat base)
+          export PATH=/usr/lib/ccache:$PATH
+          make -s defconfig
+          ./scripts/config -e NFSD -e NFSD_V4 -e NFSD_V3_ACL -e TMPFS_POSIX_ACL
+          make -s olddefconfig
+          make -s -j$(nproc) prepare
+          objs="fs/nfsd/vfs.o fs/nfsd/export.o fs/nfsd/netlink.o fs/nfsd/nfsctl.o"
+          run() {
+            for w in 1 2 3; do
+              rm -f $objs; make -k -j$(nproc) W=$w $objs > $1-W$w.log 2>&1 || true
+            done
+            rm -f $objs; make -k -j$(nproc) C=2 $objs > $1-C2.log 2>&1 || true
+          }
+          run new
+          git checkout -q $base -- fs include Documentation
+          run base
+          git checkout -q HEAD -- fs include Documentation
+          for t in W1 W2 W3 C2; do
+            for v in base new; do
+              grep -E 'warning:|error:' $v-$t.log | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort > $v-$t.w
+            done
+            echo "$t: base $(wc -l < base-$t.w) new $(wc -l < new-$t.w) only-in-new $(comm -13 base-$t.w new-$t.w | wc -l)"
+            comm -13 base-$t.w new-$t.w
+          done
+          grep -c ': error:' new-*.log || true
