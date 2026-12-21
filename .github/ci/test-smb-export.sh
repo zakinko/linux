@@ -71,7 +71,7 @@ rpc.nfsd 4
 run() {
     echo "=== $1"
     mount -t cifs //127.0.0.1/share $B/s \
-        -o username=root,password=pw,vers=3.1.1,serverino,cifsacl,mfsymlinks,actimeo=0,closetimeo=0 ||
+        -o username=root,password=pw,uid=1000,vers=3.1.1,serverino,cifsacl,mfsymlinks,actimeo=0,closetimeo=0 ||
         { echo "FAIL: $1 mount cifs"; ls $B/samba; tail -80 $B/samba/log* 2>/dev/null;
           smbclient $S -U root%pw //127.0.0.1/share -c ls; dmesg | tail -20; return; }
     grep " $B/s " /proc/mounts
