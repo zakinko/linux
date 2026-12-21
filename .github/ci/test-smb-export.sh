@@ -81,7 +81,7 @@ run() {
         mount -t nfs -o vers=$v,nolock,actimeo=0 $src $B/c ||
             { echo "FAIL: $1 mount nfs $v"; continue; }
         echo "== $1 NFSv$v"
-        python3 -I $G/smb-export-check.py $B/c $2 $B/s "$S" $v $1
+        python3 -I -u $G/smb-export-check.py $B/c $2 $B/s "$S" $v $1
         umount $B/c
     done
     exportfs -u 127.0.0.1:$B/s
@@ -117,7 +117,7 @@ fi
 rpc.nfsd 0
 exportfs -ua
 
-if dmesg | grep -E 'BUG:|KASAN|WARNING:|Oops|general protection'; then
+if dmesg | grep -E -A40 'BUG:|KASAN|WARNING:|Oops|general protection' | head -80 | grep -E 'BUG:|KASAN|WARNING:|Oops|general protection|RIP:|Call Trace|^\[.*\]  [a-z_]'; then
     echo "FAIL: kernel complained"
 else
     echo "PASS: no kernel complaint"

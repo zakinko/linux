@@ -186,16 +186,6 @@ if VER == '4.2':
             os.close(h2fd(t, fh))
         return err(f)
 
-    # A path through a regular file: "file/x", with a number nothing has.
-    wr(SM + '/' + tag('hf'), b'f')
-    t, fh = n2h(SM + '/' + tag('hf'))
-    path = (tag('hf') + '/x').encode()
-    path += b'\0' * (-len(path) % 4)
-    bad = struct.pack('<4I', 0xfffffff1, 0xfffffff2, 1, 2) + path
-    e = h2(t, bad)
-    ok('handle with a path through a regular file is ESTALE',
-       e == errno.ESTALE, os.strerror(e) if e else 'success')
-
     # An open file whose name went away while it was open: another SMB
     # client renames it, and a lookup of the old name unhashes the dentry
     # the open file holds.  The handle must still find it.
@@ -359,3 +349,15 @@ if e == 0:
     ok('dacl set by the owner', e == 0, os.strerror(e) if e else '')
     print('INFO: %s inherited ACE flags on the server: %r' %
           (SRV, [f for t, f, m, w in nt]))
+
+# Last: without the check it calls a NULL ->lookup and kills this process.
+if VER == '4.2':
+    # A path through a regular file: "file/x", with a number nothing has.
+    wr(SM + '/' + tag('hf'), b'f')
+    t, fh = n2h(SM + '/' + tag('hf'))
+    path = (tag('hf') + '/x').encode()
+    path += b'\0' * (-len(path) % 4)
+    bad = struct.pack('<4I', 0xfffffff1, 0xfffffff2, 1, 2) + path
+    e = h2(t, bad)
+    ok('handle with a path through a regular file is ESTALE',
+       e == errno.ESTALE, os.strerror(e) if e else 'success')
