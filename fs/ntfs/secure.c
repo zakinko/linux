@@ -294,9 +294,9 @@ struct nfs4_acl *ntfs_get_nfs4_acl(const struct mnt_idmap *idmap,
 			.control = SE_SELF_RELATIVE,
 		};
 
-		return ntsd_to_nfs4_acl(&none, sizeof(none), type);
+		return ntsd_to_nfs4_acl(&none, sizeof(none), type, NULL);
 	}
-	acl = ntsd_to_nfs4_acl(sd, len, type);
+	acl = ntsd_to_nfs4_acl(sd, len, type, NULL);
 	if (IS_ERR(acl) && PTR_ERR(acl) == -EIO)
 		ntfs_error(ni->vol->sb,
 			   "Corrupt security descriptor of inode 0x%llx.",
@@ -365,7 +365,7 @@ int ntfs_set_nfs4_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 	old = ntfs_read_sd(ni, &old_len);
 	if (IS_ERR(old))
 		return PTR_ERR(old);
-	sd = ntsd_from_nfs4_acl(old, old_len, type, acl, &len);
+	sd = ntsd_from_nfs4_acl(old, old_len, type, acl, NULL, &len);
 	kvfree(old);
 	if (IS_ERR(sd))
 		return PTR_ERR(sd);

@@ -42,8 +42,9 @@
  *	ACL is not returned.  ACE4_WRITE_RETENTION and
  *	ACE4_WRITE_RETENTION_HOLD have no NT counterpart and are refused.
  *	who
- *	S-1-1-0 (Everyone) is EVERYONE@.  Any other SID is its string form,
- *	[MS-DTYP] 2.4.2.1, with no local id.  An ACE names the owner by its
+ *	S-1-1-0 (Everyone) is EVERYONE@.  Any other SID is the local id the
+ *	user's struct ntsd_idmap gives for it, or else its string form,
+ *	[MS-DTYP] 2.4.2.1.  An ACE names the owner by its
  *	SID and does not follow a change of owner, so the owner and group of
  *	the descriptor are never shown as OWNER@ and GROUP@.  When an ACL is
  *	set, OWNER@ and GROUP@ are written as the SIDs the descriptor holds
@@ -326,6 +327,7 @@ static bool ntsd_sid_equal(const struct smb_sid *a, const struct smb_sid *b)
  * error.  With @out NULL only count: *@str_len grows by the name it needs.
  */
 static int ntsd_ace_to_nfs4(const struct smb_ace *ace, enum nfs4_acl_type type,
+			    const struct ntsd_idmap *map,
 			    struct nfs4_ace *out, char **strs, size_t *str_len)
 {
 	size_t ace_size = le16_to_cpu(ace->size);
@@ -383,6 +385,7 @@ static int ntsd_ace_to_nfs4(const struct smb_ace *ace, enum nfs4_acl_type type,
 	if (mask & ~NFS4_ACE_MASK_ALL)
 		return -EOPNOTSUPP;
 
+	/* Room for the string is counted even where the id will be found. */
 	if (ntsd_sid_equal(sid, &ntsd_everyone)) {
 		n = 0;
 	} else {
@@ -395,6 +398,15 @@ static int ntsd_ace_to_nfs4(const struct smb_ace *ace, enum nfs4_acl_type type,
 	out->type = ace->type;	/* the same values, see above */
 	out->flag = flag;
 	out->access_mask = mask;
+	if (n && map) {
+		int err = map->sid_to_id(map->data, sid, out);
+
+		if (!err)
+			return 1;
+		if (err != -ENOENT)
+			return err;
+		out->flag = flag;
+	}
 	if (!n) {
 		out->whotype = NFS4_ACL_WHO_EVERYONE;
 		out->who_uid = INVALID_UID;
@@ -412,12 +424,14 @@ static int ntsd_ace_to_nfs4(const struct smb_ace *ace, enum nfs4_acl_type type,
  * @sd: a self-relative security descriptor, as read from disk
  * @sd_len: its length
  * @type: NFS4ACL_ACL or NFS4ACL_DACL for the DACL, NFS4ACL_SACL for the SACL
+ * @map: how SIDs become local ids, or NULL
  *
  * Return: an ACL from kvmalloc(), as ->get_nfs4_acl returns it; -EIO if the
  * descriptor is malformed, -EOPNOTSUPP if it has what NFSv4 cannot say.
  */
 struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
-				  enum nfs4_acl_type type)
+				  enum nfs4_acl_type type,
+				  const struct ntsd_idmap *map)
 {
 	const struct smb_acl *nt;
 	struct ntsd_view v;
@@ -443,7 +457,8 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
 		for (i = 0; i < count; i++) {
 			const struct smb_ace *ace = (const void *)p;
 
-			err = ntsd_ace_to_nfs4(ace, type, NULL, NULL, &str_len);
+			err = ntsd_ace_to_nfs4(ace, type, map, NULL, NULL,
+					       &str_len);
 			if (err < 0)
 				return ERR_PTR(err);
 			naces += err;
@@ -489,8 +504,12 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
 	for (i = 0, naces = 0; i < count; i++) {
 		const struct smb_ace *ace = (const void *)p;
 
-		err = ntsd_ace_to_nfs4(ace, type, &acl->aces[naces], &strs,
-				       &str_len);
+		err = ntsd_ace_to_nfs4(ace, type, map, &acl->aces[naces],
+				       &strs, &str_len);
+		if (err < 0) {
+			kvfree(acl);
+			return ERR_PTR(err);
+		}
 		naces += err;
 		p += le16_to_cpu(ace->size);
 	}
@@ -500,7 +519,7 @@ EXPORT_SYMBOL_GPL(ntsd_to_nfs4_acl);
 
 /* The SID an ACE is to name, in @sid. */
 static int ntsd_ace_sid(const struct nfs4_ace *ace, const struct ntsd_view *v,
-			struct smb_sid *sid)
+			const struct ntsd_idmap *map, struct smb_sid *sid)
 {
 	switch (ace->whotype) {
 	case NFS4_ACL_WHO_OWNER:
@@ -518,6 +537,10 @@ static int ntsd_ace_sid(const struct nfs4_ace *ace, const struct ntsd_view *v,
 		return 0;
 	case NFS4_ACL_WHO_STRING:
 		return ntsd_str_to_sid(ace->who_str, ace->who_strlen, sid);
+	case NFS4_ACL_WHO_NAMED:
+		if (map)
+			return map->id_to_sid(map->data, ace, sid);
+		fallthrough;
 	default:
 		/* No SID is known for a local id. */
 		return -EINVAL;
@@ -538,12 +561,13 @@ static bool ntsd_kept_in_sacl(const struct smb_ace *ace)
 /*
  * Write the ACL built from @acl at @out, followed by the ACEs of @keep
  * that ntsd_kept_in_sacl() picks; or with @out NULL, only measure it.
+ * With @out, *@len is the room there, as the measure found it.
  */
 static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
 			  const struct ntsd_view *v, const struct smb_acl *keep,
-			  u8 *out, size_t *len)
+			  const struct ntsd_idmap *map, u8 *out, size_t *len)
 {
-	size_t size = sizeof(struct smb_acl);
+	size_t size = sizeof(struct smb_acl), room = out ? *len : 0;
 	u16 count = 0;
 	u32 i;
 	int err;
@@ -575,10 +599,13 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
 				  NFS4_ACE_FAILED_ACCESS_ACE_FLAG |
 				  NFS4_ACE_IDENTIFIER_GROUP))
 			return -EINVAL;
-		err = ntsd_ace_sid(ace, v, &sid);
+		err = ntsd_ace_sid(ace, v, map, &sid);
 		if (err)
 			return err;
 		ace_size = NTSD_ACE_HDR_LEN + NTSD_SID_LEN(sid.num_subauth);
+		/* An id mapped to a longer SID than when measured. */
+		if (out && ace_size > room - size)
+			return -EAGAIN;
 		if (out) {
 			struct smb_ace *nt = (struct smb_ace *)(out + size);
 
@@ -612,6 +639,9 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
 			p += ace_size;
 			if (!ntsd_kept_in_sacl(ace))
 				continue;
+			/* Pushed along by an id that mapped to a longer SID. */
+			if (out && ace_size > room - size)
+				return -EAGAIN;
 			if (out)
 				memcpy(out + size, ace, ace_size);
 			size += ace_size;
@@ -639,6 +669,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
  * @type: NFS4ACL_ACL or NFS4ACL_DACL to replace the DACL, NFS4ACL_SACL to
  *	replace the audit and alarm entries of the SACL
  * @acl: the ACL
+ * @map: how local ids become SIDs, or NULL
  * @sd_len: the length of the result
  *
  * The owner, group and the other ACL are kept from @old_sd.
@@ -647,7 +678,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
  */
 void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
 			 enum nfs4_acl_type type, const struct nfs4_acl *acl,
-			 size_t *sd_len)
+			 const struct ntsd_idmap *map, size_t *sd_len)
 {
 	bool sacl = type == NFS4ACL_SACL;
 	const struct smb_acl *other;
@@ -666,7 +697,7 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
 		memset(&v, 0, sizeof(v));
 	}
 
-	err = ntsd_build_acl(acl, type, &v, sacl ? v.sacl : NULL, NULL,
+	err = ntsd_build_acl(acl, type, &v, sacl ? v.sacl : NULL, map, NULL,
 			     &new_len);
 	if (err)
 		return ERR_PTR(err);
@@ -698,8 +729,13 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
 			sd->sacloffset = cpu_to_le32(off);
 		off += other_len;
 	}
-	ntsd_build_acl(acl, type, &v, sacl ? v.sacl : NULL, buf + off,
-		       &new_len);
+	/* The ids are mapped again: the answer may have changed. */
+	err = ntsd_build_acl(acl, type, &v, sacl ? v.sacl : NULL, map,
+			     buf + off, &new_len);
+	if (err) {
+		kfree(buf);
+		return ERR_PTR(err);
+	}
 	if (sacl)
 		sd->sacloffset = cpu_to_le32(off);
 	else
