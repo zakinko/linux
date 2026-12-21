@@ -248,6 +248,9 @@ cifs_read_super(struct super_block *sb)
 	sb->s_magic = CIFS_SUPER_MAGIC;
 	sb->s_op = &cifs_super_ops;
 	sb->s_xattr = cifs_xattr_handlers;
+	/* With cifsacl the descriptor is what decides access. */
+	if (sbflags & CIFS_MOUNT_CIFS_ACL)
+		sb->s_iflags |= SB_I_NFS4ACL | SB_I_NFS41ACL;
 	rc = super_setup_bdi(sb);
 	if (rc)
 		goto out_no_root;
@@ -1364,6 +1367,8 @@ const struct inode_operations cifs_dir_inode_ops = {
 	.listxattr = cifs_listxattr,
 	.get_acl = cifs_get_acl,
 	.set_acl = cifs_set_acl,
+	.get_nfs4_acl = cifs_get_nfs4_acl,
+	.set_nfs4_acl = cifs_set_nfs4_acl,
 	.fileattr_get = cifs_fileattr_get,
 	.fileattr_set = cifs_fileattr_set,
 };
@@ -1376,6 +1381,8 @@ const struct inode_operations cifs_file_inode_ops = {
 	.fiemap = cifs_fiemap,
 	.get_acl = cifs_get_acl,
 	.set_acl = cifs_set_acl,
+	.get_nfs4_acl = cifs_get_nfs4_acl,
+	.set_nfs4_acl = cifs_set_nfs4_acl,
 	.fileattr_get = cifs_fileattr_get,
 	.fileattr_set = cifs_fileattr_set,
 };

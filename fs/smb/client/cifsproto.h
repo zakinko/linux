@@ -9,6 +9,7 @@
 #define _CIFSPROTO_H
 #include <linux/nls.h>
 #include <linux/ctype.h>
+#include <linux/nfs4_acl.h>
 #include "cifsglob.h"
 #include "trace.h"
 #ifdef CONFIG_CIFS_DFS_UPCALL
@@ -220,6 +221,11 @@ struct posix_acl *cifs_get_acl(const struct mnt_idmap *idmap, struct dentry *den
 			       int type);
 int cifs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
+struct nfs4_acl *cifs_get_nfs4_acl(const struct mnt_idmap *idmap,
+				   struct dentry *dentry,
+				   enum nfs4_acl_type type);
+int cifs_set_nfs4_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+		      enum nfs4_acl_type type, const struct nfs4_acl *acl);
 int set_cifs_acl(struct smb_ntsd *pnntsd, __u32 acllen, struct inode *inode,
 		 const char *path, int aclflag);
 unsigned int setup_authusers_ACE(struct smb_ace *pntace);

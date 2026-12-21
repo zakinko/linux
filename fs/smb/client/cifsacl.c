@@ -24,6 +24,7 @@
 #include "fs_context.h"
 #include "cifs_fs_sb.h"
 #include "cifs_unicode.h"
+#include "../common/smb_nfs4acl.h"
 
 /* security id for everyone/world system group */
 static const struct smb_sid sid_everyone = {
@@ -420,15 +421,18 @@ invalidate_key:
 	goto out_key_put;
 }
 
-int
-sid_to_id(struct cifs_sb_info *cifs_sb, struct smb_sid *psid,
-		struct cifs_fattr *fattr, uint sidtype)
+/*
+ * The uid or gid @psid stands for, without falling back to the mount's:
+ * 0, or -ENOENT if there is none.
+ */
+static int
+sid_to_unix_id(struct cifs_sb_info *cifs_sb, const struct smb_sid *psid,
+	       uint sidtype, u32 *id)
 {
 	struct key *sidkey;
 	char *sidstr;
 	const struct cred *saved_cred;
-	kuid_t fuid = cifs_sb->ctx->linux_uid;
-	kgid_t fgid = cifs_sb->ctx->linux_gid;
+	int rc = -ENOENT;
 
 	/*
 	 * If we have too many subauthorities, then something is really wrong.
@@ -443,43 +447,12 @@ sid_to_id(struct cifs_sb_info *cifs_sb, struct smb_sid *psid,
 
 	if ((cifs_sb_flags(cifs_sb) & CIFS_MOUNT_UID_FROM_ACL) ||
 	    (cifs_sb_master_tcon(cifs_sb)->posix_extensions)) {
-		uint32_t unix_id;
-		bool is_group;
-
-		if (sidtype != SIDOWNER)
-			is_group = true;
-		else
-			is_group = false;
-
-		if (is_well_known_sid(psid, &unix_id, is_group) == false)
-			goto try_upcall_to_get_id;
-
-		if (is_group) {
-			kgid_t gid;
-			gid_t id;
-
-			id = (gid_t)unix_id;
-			gid = make_kgid(&init_user_ns, id);
-			if (gid_valid(gid)) {
-				fgid = gid;
-				goto got_valid_id;
-			}
-		} else {
-			kuid_t uid;
-			uid_t id;
-
-			id = (uid_t)unix_id;
-			uid = make_kuid(&init_user_ns, id);
-			if (uid_valid(uid)) {
-				fuid = uid;
-				goto got_valid_id;
-			}
-		}
+		if (is_well_known_sid(psid, id, sidtype != SIDOWNER))
+			return 0;
 		/* If unable to find uid/gid easily from SID try via upcall */
 	}
 
-try_upcall_to_get_id:
-	sidstr = sid_to_key_str(psid, sidtype);
+	sidstr = sid_to_key_str((struct smb_sid *)psid, sidtype);
 	if (!sidstr)
 		return -ENOMEM;
 
@@ -504,33 +477,46 @@ try_upcall_to_get_id:
 		goto out_key_put;
 	}
 
-	if (sidtype == SIDOWNER) {
-		kuid_t uid;
-		uid_t id;
-		memcpy(&id, &sidkey->payload.data[0], sizeof(uid_t));
-		uid = make_kuid(&init_user_ns, id);
-		if (uid_valid(uid))
-			fuid = uid;
-	} else {
-		kgid_t gid;
-		gid_t id;
-		memcpy(&id, &sidkey->payload.data[0], sizeof(gid_t));
-		gid = make_kgid(&init_user_ns, id);
-		if (gid_valid(gid))
-			fgid = gid;
-	}
+	memcpy(id, &sidkey->payload.data[0], sizeof(uid_t));
+	rc = 0;
 
 out_key_put:
 	key_put(sidkey);
 out_revert_creds:
 	revert_creds(saved_cred);
 	kfree(sidstr);
+	return rc;
+}
+
+int
+sid_to_id(struct cifs_sb_info *cifs_sb, struct smb_sid *psid,
+		struct cifs_fattr *fattr, uint sidtype)
+{
+	kuid_t fuid = cifs_sb->ctx->linux_uid;
+	kgid_t fgid = cifs_sb->ctx->linux_gid;
+	u32 id;
+	int rc;
+
+	rc = sid_to_unix_id(cifs_sb, psid, sidtype, &id);
+	if (rc && rc != -ENOENT)
+		return rc;
 
 	/*
-	 * Note that we return 0 here unconditionally. If the mapping
-	 * fails then we just fall back to using the ctx->linux_uid/linux_gid.
+	 * If the mapping fails then we just fall back to using the
+	 * ctx->linux_uid/linux_gid.
 	 */
-got_valid_id:
+	if (!rc && sidtype == SIDOWNER) {
+		kuid_t uid = make_kuid(&init_user_ns, id);
+
+		if (uid_valid(uid))
+			fuid = uid;
+	} else if (!rc) {
+		kgid_t gid = make_kgid(&init_user_ns, id);
+
+		if (gid_valid(gid))
+			fgid = gid;
+	}
+
 	if (sidtype == SIDOWNER)
 		fattr->cf_uid = fuid;
 	else
@@ -2043,4 +2029,177 @@ out:
 #else
 	return -EOPNOTSUPP;
 #endif
+}
+
+/*
+ * NFSv4 ACLs, for nfsd.  The DACL and SACL of the descriptor are shown
+ * as the conversion in fs/smb/common/smb_nfs4acl.c does for NTFS.  A SID
+ * the mount can map to a uid or gid, as for the owner of a file, is shown
+ * as that id; any other is its string.
+ */
+static int cifs_nfs4_sid_to_id(void *data, const struct smb_sid *sid,
+			       struct nfs4_ace *ace)
+{
+	struct cifs_sb_info *cifs_sb = data;
+	u32 id;
+	int rc;
+
+	rc = sid_to_unix_id(cifs_sb, sid, SIDOWNER, &id);
+	if (!rc) {
+		ace->who_uid = make_kuid(&init_user_ns, id);
+		if (!uid_valid(ace->who_uid))
+			return -ENOENT;
+		ace->whotype = NFS4_ACL_WHO_NAMED;
+		return 0;
+	}
+	if (rc != -ENOENT)
+		return rc;
+	rc = sid_to_unix_id(cifs_sb, sid, SIDGROUP, &id);
+	if (rc)
+		return rc;
+	ace->who_gid = make_kgid(&init_user_ns, id);
+	if (!gid_valid(ace->who_gid))
+		return -ENOENT;
+	ace->whotype = NFS4_ACL_WHO_NAMED;
+	ace->flag |= NFS4_ACE_IDENTIFIER_GROUP;
+	return 0;
+}
+
+/* The SID of a uid or gid, as id_mode_to_cifs_acl() makes it for chown. */
+static int cifs_nfs4_id_to_sid(void *data, const struct nfs4_ace *ace,
+			       struct smb_sid *sid)
+{
+	struct cifs_sb_info *cifs_sb = data;
+	bool group = ace->flag & NFS4_ACE_IDENTIFIER_GROUP;
+	u32 id = group ? from_kgid(&init_user_ns, ace->who_gid) :
+			 from_kuid(&init_user_ns, ace->who_uid);
+
+	if (cifs_sb_flags(cifs_sb) & CIFS_MOUNT_UID_FROM_ACL) {
+		/* S-1-5-88-1-uid, S-1-5-88-2-gid */
+		memset(sid, 0, sizeof(*sid));
+		sid->revision = 1;
+		sid->num_subauth = 3;
+		sid->authority[5] = 5;
+		sid->sub_auth[0] = cpu_to_le32(88);
+		sid->sub_auth[1] = cpu_to_le32(group ? 2 : 1);
+		sid->sub_auth[2] = cpu_to_le32(id);
+		return 0;
+	}
+	return id_to_sid(id, group ? SIDGROUP : SIDOWNER, sid);
+}
+
+static struct smb_ntsd *cifs_nfs4_get_sd(struct dentry *dentry,
+					 enum nfs4_acl_type type, u32 *len)
+{
+	struct cifs_sb_info *cifs_sb = CIFS_SB(dentry->d_sb);
+	struct tcon_link *tlink;
+	struct cifs_tcon *tcon;
+	struct smb_ntsd *sd;
+	const char *full_path;
+	void *page;
+	u32 info = OWNER_SECINFO | GROUP_SECINFO;
+
+	info |= type == NFS4ACL_SACL ? SACL_SECINFO : DACL_SECINFO;
+	tlink = cifs_sb_tlink(cifs_sb);
+	if (IS_ERR(tlink))
+		return ERR_CAST(tlink);
+	tcon = tlink_tcon(tlink);
+	page = alloc_dentry_path();
+	full_path = build_path_from_dentry(dentry, page);
+	if (IS_ERR(full_path))
+		sd = ERR_CAST(full_path);
+	else if (!tcon->ses->server->ops->get_acl)
+		sd = ERR_PTR(-EOPNOTSUPP);
+	else
+		sd = tcon->ses->server->ops->get_acl(cifs_sb, d_inode(dentry),
+						     full_path, len, info);
+	free_dentry_path(page);
+	cifs_put_tlink(tlink);
+	return sd;
+}
+
+struct nfs4_acl *cifs_get_nfs4_acl(const struct mnt_idmap *idmap,
+				   struct dentry *dentry,
+				   enum nfs4_acl_type type)
+{
+	struct ntsd_idmap map = {
+		.sid_to_id = cifs_nfs4_sid_to_id,
+		.id_to_sid = cifs_nfs4_id_to_sid,
+		.data = CIFS_SB(dentry->d_sb),
+	};
+	struct nfs4_acl *acl;
+	struct smb_ntsd *sd;
+	u32 len = 0;
+
+	/*
+	 * As for a change: the server checks the mount's user, not the NFS
+	 * client nfsd acts for, so only the owner may read the ACL.
+	 */
+	if (!inode_owner_or_capable(idmap, d_inode(dentry)))
+		return ERR_PTR(-EPERM);
+	sd = cifs_nfs4_get_sd(dentry, type, &len);
+	if (IS_ERR(sd))
+		return ERR_CAST(sd);
+	acl = ntsd_to_nfs4_acl(sd, len, type, &map);
+	kfree(sd);
+	return acl;
+}
+
+int cifs_set_nfs4_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+		      enum nfs4_acl_type type, const struct nfs4_acl *acl)
+{
+	struct ntsd_idmap map = {
+		.sid_to_id = cifs_nfs4_sid_to_id,
+		.id_to_sid = cifs_nfs4_id_to_sid,
+		.data = CIFS_SB(dentry->d_sb),
+	};
+	struct cifs_sb_info *cifs_sb = CIFS_SB(dentry->d_sb);
+	struct inode *inode = d_inode(dentry);
+	struct tcon_link *tlink;
+	struct cifs_tcon *tcon;
+	struct smb_ntsd *old, *sd;
+	const char *full_path;
+	size_t len;
+	u32 old_len = 0;
+	void *page;
+	int aclflag = type == NFS4ACL_SACL ? CIFS_ACL_SACL : CIFS_ACL_DACL;
+	int rc;
+
+	/*
+	 * The server decides too, but for the mount's user, not for the NFS
+	 * client nfsd acts for: the ACL is the owner's, as chmod and as on
+	 * NTFS.
+	 */
+	if (!inode_owner_or_capable(idmap, inode))
+		return -EPERM;
+	old = cifs_nfs4_get_sd(dentry, type, &old_len);
+	if (IS_ERR(old))
+		return PTR_ERR(old);
+	sd = ntsd_from_nfs4_acl(old, old_len, type, acl, &map, &len);
+	kfree(old);
+	if (IS_ERR(sd))
+		return PTR_ERR(sd);
+
+	tlink = cifs_sb_tlink(cifs_sb);
+	if (IS_ERR(tlink)) {
+		kfree(sd);
+		return PTR_ERR(tlink);
+	}
+	tcon = tlink_tcon(tlink);
+	page = alloc_dentry_path();
+	full_path = build_path_from_dentry(dentry, page);
+	if (IS_ERR(full_path))
+		rc = PTR_ERR(full_path);
+	else if (!tcon->ses->server->ops->set_acl)
+		rc = -EOPNOTSUPP;
+	else
+		/* An ACL is at most 64KiB, [MS-DTYP] 2.4.5. */
+		rc = tcon->ses->server->ops->set_acl(sd, (u32)len, inode,
+						     full_path, aclflag);
+	if (!rc)	/* the mode comes from the DACL: revalidate */
+		CIFS_I(inode)->time = 0;
+	free_dentry_path(page);
+	cifs_put_tlink(tlink);
+	kfree(sd);
+	return rc;
 }
