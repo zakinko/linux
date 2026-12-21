@@ -344,6 +344,17 @@ static __be32 nfsd_set_fh_dentry(struct svc_rqst *rqstp, struct net *net,
 			default:
 				dentry = ERR_PTR(-ESTALE);
 			}
+			/*
+			 * RFC 8881 4.2.3: STALE is for an object known to be
+			 * removed.  A filesystem with volatile handles cannot
+			 * know that, which is why they are volatile.
+			 */
+			if (PTR_ERR(dentry) == -ESTALE &&
+			    fhp->fh_maxsize == NFS4_FHSIZE &&
+			    exportfs_volatile_fh(exp->ex_path.dentry->d_sb->s_export_op)) {
+				error = nfserr_fhexpired;
+				goto out;
+			}
 		}
 	}
 

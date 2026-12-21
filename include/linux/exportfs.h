@@ -294,6 +294,7 @@ struct export_operations {
 						*/
 #define EXPORT_OP_FLUSH_ON_CLOSE	(0x20) /* fs flushes file data on close */
 #define EXPORT_OP_NOLOCKS		(0x40) /* no file locking support */
+#define EXPORT_OP_VOLATILE_FH		(0x80) /* fh may expire, not while open */
 	unsigned long	flags;
 
 #ifdef CONFIG_EXPORTFS_BLOCK_OPS
@@ -311,6 +312,19 @@ static inline bool
 exportfs_cannot_lock(const struct export_operations *export_ops)
 {
 	return export_ops->flags & EXPORT_OP_NOLOCKS;
+}
+
+/**
+ * exportfs_volatile_fh() - check if file handles of an export may expire
+ * @export_ops:	the nfs export operations to check
+ *
+ * Returns true if a file handle may stop resolving while its object is
+ * still there, except while the object is open.
+ */
+static inline bool
+exportfs_volatile_fh(const struct export_operations *export_ops)
+{
+	return export_ops->flags & EXPORT_OP_VOLATILE_FH;
 }
 
 extern int exportfs_encode_inode_fh(struct inode *inode, struct fid *fid,

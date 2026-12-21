@@ -3455,10 +3455,20 @@ static __be32 nfsd4_encode_fattr4_type(struct xdr_stream *xdr,
 static __be32 nfsd4_encode_fattr4_fh_expire_type(struct xdr_stream *xdr,
 						 const struct nfsd4_fattr_args *args)
 {
+	const struct export_operations *ops =
+		args->exp->ex_path.dentry->d_sb->s_export_op;
+	bool subtree = !(args->exp->ex_flags & NFSEXP_NOSUBTREECHECK);
 	u32 mask;
 
+	/* RFC 8881 4.2.3 */
 	mask = NFS4_FH_PERSISTENT;
-	if (!(args->exp->ex_flags & NFSEXP_NOSUBTREECHECK))
+	if (exportfs_volatile_fh(ops)) {
+		mask |= NFS4_FH_VOLATILE_ANY;
+		/* A rename moves an open file out of its parent's subtree. */
+		if (!subtree)
+			mask |= NFS4_FH_NOEXPIRE_WITH_OPEN;
+	}
+	if (subtree)
 		mask |= NFS4_FH_VOL_RENAME;
 	return nfsd4_encode_uint32_t(xdr, mask);
 }

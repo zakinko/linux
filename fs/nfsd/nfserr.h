@@ -68,6 +68,7 @@
 #define	nfserr_not_same			cpu_to_be32(NFS4ERR_NOT_SAME)
 #define nfserr_lock_range		cpu_to_be32(NFS4ERR_LOCK_RANGE)
 #define	nfserr_restorefh		cpu_to_be32(NFS4ERR_RESTOREFH)
+#define	nfserr_fhexpired		cpu_to_be32(NFS4ERR_FHEXPIRED)
 #define	nfserr_attrnotsupp		cpu_to_be32(NFS4ERR_ATTRNOTSUPP)
 #define	nfserr_bad_xdr			cpu_to_be32(NFS4ERR_BADXDR)
 #define	nfserr_openmode			cpu_to_be32(NFS4ERR_OPENMODE)

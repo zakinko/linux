@@ -207,6 +207,18 @@ following flags are defined:
     way should set EXPORT_OP_FLUSH_ON_CLOSE so that NFSD knows to skip
     waiting for writeback when closing such files.
 
+  EXPORT_OP_VOLATILE_FH - Filehandles may expire
+    Some filesystems cannot find an object from an identifier alone, and
+    their filehandles carry something that can change while the object
+    stays, such as its path.  A filehandle of such a filesystem may stop
+    resolving, except while the object is open: an open file keeps its
+    inode, and fh_to_dentry finds it there.  NFSD then advertises the
+    handles as volatile (FH4_VOLATILE_ANY and, without subtree checking,
+    FH4_NOEXPIRE_WITH_OPEN, RFC 8881 section 4.2.3) and reports a handle
+    that does not resolve as NFS4ERR_FHEXPIRED rather than NFS4ERR_STALE,
+    since the filesystem cannot tell whether the object was removed.
+    NFSv2 and NFSv3 have no such error and still see a stale handle.
+
 Signed Filehandles
 ------------------
 
