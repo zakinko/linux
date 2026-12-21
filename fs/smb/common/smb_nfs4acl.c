@@ -6,7 +6,7 @@
  * 2.4.2.2, 2.4.5 and 2.4.4, as fs/smb/common/smbacl.h defines them.  The
  * NFSv4 ACE is that of RFC 8881 6.2.1.  Nothing here knows where the
  * descriptor is stored, and everything in it is checked before use: it
- * comes from disk.
+ * comes from a disk or from a server.
  *
  *	NT ([MS-DTYP] 2.4.4.1)		NFSv4 (RFC 8881 6.2.1)
  *	type
@@ -57,14 +57,15 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/hex.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/overflow.h>
 #include <linux/nfs4.h>
 
-#include "../smb/common/smbacl.h"
-#include "nfs4acl.h"
+#include "smbacl.h"
+#include "smb_nfs4acl.h"
 
 /* [MS-DTYP] 2.4.6: Revision, and the Control bits by their position. */
 #define NTSD_REVISION		1
@@ -495,6 +496,7 @@ struct nfs4_acl *ntsd_to_nfs4_acl(const void *sd, size_t sd_len,
 	}
 	return acl;
 }
+EXPORT_SYMBOL_GPL(ntsd_to_nfs4_acl);
 
 /* The SID an ACE is to name, in @sid. */
 static int ntsd_ace_sid(const struct nfs4_ace *ace, const struct ntsd_view *v,
@@ -734,3 +736,7 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
 	*sd_len = len;
 	return buf;
 }
+EXPORT_SYMBOL_GPL(ntsd_from_nfs4_acl);
+
+MODULE_DESCRIPTION("Security descriptors as NFSv4 ACLs");
+MODULE_LICENSE("GPL");

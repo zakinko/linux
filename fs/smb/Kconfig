@@ -11,6 +11,9 @@ config SMBFS
 	default y if CIFS=y || SMB_SERVER=y
 	default m if CIFS=m || SMB_SERVER=m
 
+config SMB_NFS4ACL
+	tristate
+
 config SMB_KUNIT_TESTS
 	tristate "KUnit tests for SMB" if !KUNIT_ALL_TESTS
 	depends on SMBFS && KUNIT

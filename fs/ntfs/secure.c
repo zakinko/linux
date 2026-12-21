@@ -19,7 +19,7 @@
 #include "volume.h"
 #include "mft.h"
 #include "index.h"
-#include "nfs4acl.h"
+#include "../smb/common/smb_nfs4acl.h"
 #include "secure.h"
 
 static __le16 sii_name[] = { cpu_to_le16('$'), cpu_to_le16('S'),
