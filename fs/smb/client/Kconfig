@@ -172,9 +172,12 @@ config CIFS_SWN_UPCALL
 
 config CIFS_NFSD_EXPORT
 	bool "Allow nfsd to export CIFS file system"
-	depends on CIFS && BROKEN
+	depends on CIFS
 	help
-	  Allows NFS server to export a CIFS mounted share (nfsd over cifs)
+	  Allows NFS server to export a CIFS mounted share (nfsd over cifs).
+	  The share must be mounted with serverino.  SMB cannot open a file
+	  by its number, so a file handle carries the path, and it can
+	  expire when a file is renamed; NFSv4 clients are told so.
 
 if CIFS
 

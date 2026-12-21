@@ -116,6 +116,15 @@ enum fid_type {
 	FILEID_LUSTRE = 0x97,
 
 	/*
+	 * SMB client: 64 bit server inode number and creation time, then
+	 * the path from the root of the mount (fs/smb/client/export.c).
+	 */
+	FILEID_SMB_PATH = 0x98,
+
+	/* SMB client: the same without the path, which did not fit. */
+	FILEID_SMB_ID = 0x99,
+
+	/*
 	 * 64 bit inode number, 32 bit subvolume, 32 bit generation number:
 	 */
 	FILEID_BCACHEFS_WITHOUT_PARENT = 0xb1,
