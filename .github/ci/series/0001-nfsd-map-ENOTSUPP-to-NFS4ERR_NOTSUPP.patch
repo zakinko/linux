@@ -1,0 +1,38 @@
+From dbc92abd15fba9da864283912cd9819441983a01 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 21:13:43 +0900
+Subject: [PATCH] nfsd: map -ENOTSUPP to NFS4ERR_NOTSUPP
+
+When nfsd re-exports an NFS mount and the server underneath answers
+NFS4ERR_NOTSUPP, the NFS client hands the error up as -ENOTSUPP, the
+kernel-internal value that nfs_common's table gives NFS4ERR_NOTSUPP.
+nfserrno() has no entry for it, so the request fails with
+NFS4ERR_IO and nfsd warns of a non-standard errno.
+
+One way to reach this is SETXATTR or GETXATTR of a user.* name through
+a re-export of an f2fs mounted nouser_xattr.  The re-export should
+give the same error the server underneath gave.
+
+Map -ENOTSUPP to nfserr_notsupp, as the callback error table already
+does.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/vfs.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
+index 929f3c0ec4..2b0d7a39ba 100644
+--- a/fs/nfsd/vfs.c
++++ b/fs/nfsd/vfs.c
+@@ -100,6 +100,7 @@ nfserrno(int errno)
+ 		{ nfserr_jukebox, -ENOMEM },
+ 		{ nfserr_io, -ETXTBSY },
+ 		{ nfserr_notsupp, -EOPNOTSUPP },
++		{ nfserr_notsupp, -ENOTSUPP },
+ 		{ nfserr_toosmall, -ETOOSMALL },
+ 		{ nfserr_serverfault, -ESERVERFAULT },
+ 		{ nfserr_serverfault, -ENFILE },
+-- 
+2.54.0 (Apple Git-157)
+
