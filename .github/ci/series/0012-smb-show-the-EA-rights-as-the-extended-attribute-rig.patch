@@ -1,4 +1,4 @@
-From b6b852def40c2e6b6b79cb51bf46cf9393410641 Mon Sep 17 00:00:00 2001
+From 92f85544abd89827d81c0cba6cd3813976dce24a Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 22 Dec 2026 02:08:15 +0900
 Subject: [PATCH 12/12] smb: show the EA rights as the extended attribute

@@ -1,4 +1,4 @@
-From ab22dee03db6784f9eef1531f18de918b085bdc8 Mon Sep 17 00:00:00 2001
+From c8ed41eb0dfee1f2d6b22844d2a2e4893cbaefaf Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 22 Dec 2026 01:02:16 +0900
 Subject: [PATCH 10/12] smb: client: let nfsd export a mount
@@ -53,7 +53,7 @@ index 2b7db5fb0f..a389a05288 100644
  if CIFS
  
 diff --git a/fs/smb/client/export.c b/fs/smb/client/export.c
-index d606e8cbcb..3dba64974b 100644
+index d606e8cbcb..5b0d19b370 100644
 --- a/fs/smb/client/export.c
 +++ b/fs/smb/client/export.c
 @@ -18,36 +18,326 @@
@@ -184,7 +184,7 @@ index d606e8cbcb..3dba64974b 100644
 + * -ENOENT and -ESTALE to mean the file is gone; a server that could not be
 + * reached is worth asking again, so make that -ETIMEDOUT, NFS4ERR_DELAY.
 + */
-+static int cifs_nfs_fh_err(int rc)
++static long cifs_nfs_fh_err(long rc)
 +{
 +	switch (rc) {
 +	case -EAGAIN:
