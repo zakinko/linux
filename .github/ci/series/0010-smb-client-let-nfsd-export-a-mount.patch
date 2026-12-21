@@ -1,4 +1,4 @@
-From 298cbd6328f63b86f4173b8f6c20ba5c50a9e015 Mon Sep 17 00:00:00 2001
+From ab22dee03db6784f9eef1531f18de918b085bdc8 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 22 Dec 2026 01:02:16 +0900
 Subject: [PATCH 10/12] smb: client: let nfsd export a mount
@@ -17,7 +17,10 @@ the path, and the file found there must have the same number and
 creation time, so a handle never resolves to another file.  A path too
 long for the handle leaves only the number, which resolves while the
 inode is cached.  Either can stop resolving while the file is still
-there, so the handles are volatile, and nfsd tells NFSv4 clients so.
+there, so the handles are volatile, and nfsd tells NFSv4 clients so.  A
+server that cannot be reached is a reason to try again, not a stale
+handle: that failure becomes -ETIMEDOUT, which nfsd answers with
+NFS4ERR_DELAY.
 
 The flags are those of a remote filesystem without atomic change
 attributes, as for NFS; Windows refuses to delete an open file, and
@@ -26,9 +29,9 @@ cifs writes back on close.
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/smb/client/Kconfig    |   7 +-
- fs/smb/client/export.c   | 274 +++++++++++++++++++++++++++++++++++++--
+ fs/smb/client/export.c   | 318 +++++++++++++++++++++++++++++++++++++--
  include/linux/exportfs.h |   9 ++
- 3 files changed, 274 insertions(+), 16 deletions(-)
+ 3 files changed, 318 insertions(+), 16 deletions(-)
 
 diff --git a/fs/smb/client/Kconfig b/fs/smb/client/Kconfig
 index 2b7db5fb0f..a389a05288 100644
@@ -50,10 +53,10 @@ index 2b7db5fb0f..a389a05288 100644
  if CIFS
  
 diff --git a/fs/smb/client/export.c b/fs/smb/client/export.c
-index d606e8cbcb..fc3ee91bab 100644
+index d606e8cbcb..3dba64974b 100644
 --- a/fs/smb/client/export.c
 +++ b/fs/smb/client/export.c
-@@ -18,36 +18,282 @@
+@@ -18,36 +18,326 @@
    * any nfs exports file entries which refer to cifs paths.  In addition
    * the cifs mount must be mounted with the "serverino" option (ie use stable
    * server inode numbers instead of locally generated temporary ones).
@@ -175,18 +178,54 @@ index d606e8cbcb..fc3ee91bab 100644
 +	return open;
 +}
 +
-+/* A hashed alias of the inode the handle names, if it is cached. */
++/*
++ * nfsd turns every error but -ETIMEDOUT and -ENOMEM into a stale handle,
++ * which the client takes as final.  As cifs_d_revalidate() does, take only
++ * -ENOENT and -ESTALE to mean the file is gone; a server that could not be
++ * reached is worth asking again, so make that -ETIMEDOUT, NFS4ERR_DELAY.
++ */
++static int cifs_nfs_fh_err(int rc)
++{
++	switch (rc) {
++	case -EAGAIN:
++	case -EHOSTDOWN:
++	case -EHOSTUNREACH:
++	case -ENETUNREACH:
++	case -ECONNABORTED:
++	case -ECONNREFUSED:
++	case -ECONNRESET:
++	case -ENOTCONN:
++	case -ETIMEDOUT:
++		return -ETIMEDOUT;
++	default:
++		return rc;
++	}
++}
++
++/* An alias of the inode the handle names, if it is cached. */
 +static struct dentry *cifs_nfs_fh_cached(struct super_block *sb,
 +					 struct cifs_nfs_fh *fid)
 +{
 +	struct dentry *dentry;
 +	struct inode *inode;
 +	unsigned long hash;
++	int rc;
 +
 +	hash = cifs_uniqueid_to_ino_t(cifs_nfs_fh_u64(fid->uniqueid));
 +	inode = ilookup5(sb, hash, cifs_match_nfs_fh, fid);
 +	if (!inode)
 +		return NULL;
++	/*
++	 * An open file is used through its handle on the server, whatever
++	 * its name is now, or if it has none left: a lookup that found the
++	 * name gone unhashed the dentry the open file holds.  Any alias
++	 * will do (FH4_NOEXPIRE_WITH_OPEN).
++	 */
++	if (cifs_inode_is_open(inode)) {
++		dentry = d_find_any_alias(inode);
++		iput(inode);
++		return dentry;
++	}
 +	dentry = d_find_alias(inode);
 +	iput(inode);
 +	if (!dentry || IS_ROOT(dentry))
@@ -194,18 +233,21 @@ index d606e8cbcb..fc3ee91bab 100644
 +	if (d_unhashed(dentry))
 +		goto drop;
 +	/*
-+	 * An open file is used through its handle on the server, whatever
-+	 * its name is now.  Otherwise the file may have been renamed by
-+	 * another client, and the name in the dentry would reach another
-+	 * file or none: check it as a lookup does, within the attribute
-+	 * cache time.  A stale dentry left hashed would also make cifs_iget()
-+	 * see an inode number collision when the new name is looked up.
++	 * The file may have been renamed by another client, and the name in
++	 * the dentry would reach another file or none: check it as a lookup
++	 * does, within the attribute cache time.  A stale dentry left hashed
++	 * would also make cifs_iget() see an inode number collision when the
++	 * new name is looked up.
 +	 */
-+	if (!cifs_inode_is_open(d_inode(dentry)) &&
-+	    (cifs_revalidate_dentry_attr(dentry) ||
-+	     !cifs_match_nfs_fh(d_inode(dentry), fid))) {
++	rc = cifs_revalidate_dentry_attr(dentry);
++	if (rc == -ENOENT || rc == -ESTALE ||
++	    (!rc && !cifs_match_nfs_fh(d_inode(dentry), fid))) {
 +		d_invalidate(dentry);
 +		goto drop;
++	}
++	if (rc) {
++		dput(dentry);
++		return ERR_PTR(cifs_nfs_fh_err(rc));
 +	}
 +	return dentry;
 +drop:
@@ -237,12 +279,17 @@ index d606e8cbcb..fc3ee91bab 100644
 +			dput(dentry);
 +			return ERR_PTR(-ESTALE);
 +		}
++		/* A handle from the network may lead through a file. */
++		if (!d_can_lookup(dentry)) {
++			dput(dentry);
++			return ERR_PTR(-ESTALE);
++		}
 +		/* n is within a file handle */
 +		child = lookup_noperm_positive_unlocked(&QSTR_LEN(path, (u32)n),
 +							dentry);
 +		dput(dentry);
 +		if (IS_ERR(child))
-+			return child;
++			return ERR_PTR(cifs_nfs_fh_err(PTR_ERR(child)));
 +		dentry = child;
 +		path += n;
 +		if (slash)

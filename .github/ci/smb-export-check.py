@@ -186,21 +186,16 @@ if VER == '4.2':
             os.close(h2fd(t, fh))
         return err(f)
 
-    # An open file whose name went away while it was open: another SMB
-    # client renames it, and a lookup of the old name unhashes the dentry
-    # the open file holds.  The handle must still find it.
+    # An open file whose name went away while it was open: unlinked on
+    # the SMB mount, which unhashes the dentry the open file holds (the
+    # server deletes it on close).  The handle must still find it.
     p = SM + '/' + tag('ho')
     wr(p, b'open')
     with open(p, 'rb') as f:
         t, fh = n2h(p)
-        r = subprocess.run(['smbclient'] + SCONF.split() + ['-m', 'SMB3',
-                           '//127.0.0.1/share', '-U', 'root%pw', '-c',
-                           'rename %s %s' % (tag('ho'), tag('ho2'))],
-                           capture_output=True, text=True)
-        e0 = err(lambda: os.stat(p))
-        print('INFO: %s open file renamed by another client: smbclient %d,'
-              ' old name %s' % (SRV, r.returncode,
-                                os.strerror(e0) if e0 else 'still there'))
+        e0 = err(lambda: os.unlink(p))
+        print('INFO: %s open file unlinked: %s' %
+              (SRV, os.strerror(e0) if e0 else 'ok'))
         drop()
         e = h2(t, fh)
         ok('open file whose name went away: handle still resolves', e == 0,
@@ -210,10 +205,11 @@ if VER == '4.2':
 # turn stale, but wait for it (NFS4ERR_DELAY) and work once it is back.
 if VER == '4.2' and SRV == 'samba':
     import threading
+    # Made on the share, so that nothing holds it open or leased.
+    wr(SH + '/' + tag('down'), b'd')
     p = C + '/' + tag('down')
-    wr(p, b'd')
     fd = os.open(p, os.O_PATH)
-    os.stat(SM + '/' + tag('down'))
+    os.fstat(fd)
     subprocess.run(['pkill', '-x', 'smbd'])
     time.sleep(1)
     res = {}

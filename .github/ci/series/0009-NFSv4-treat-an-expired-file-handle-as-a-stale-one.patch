@@ -1,4 +1,4 @@
-From 7554308781a16da3f4c1ef8429e6ec3158e97dc6 Mon Sep 17 00:00:00 2001
+From 302031b2efa27191aa9d78b0daffb167d602603c Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 21 Dec 2026 23:58:25 +0900
 Subject: [PATCH 09/12] NFSv4: treat an expired file handle as a stale one

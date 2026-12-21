@@ -1,4 +1,4 @@
-From b57263b1a5c0f5e2181e5e410da3af9c539cd8ca Mon Sep 17 00:00:00 2001
+From b73448d801546cec023eba177ba2e966f3c35f75 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 21 Dec 2026 23:58:18 +0900
 Subject: [PATCH 08/12] nfsd: let a filesystem say its file handles are

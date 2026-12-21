@@ -1,4 +1,4 @@
-From a326b0179be5954e8aeb4cae6f7d2223fcd0acdf Mon Sep 17 00:00:00 2001
+From e4415e5913ea40bfb7705b534aa0326840a5551a Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 22 Dec 2026 01:02:16 +0900
 Subject: [PATCH 11/12] smb: client: implement the NFSv4 ACL inode operations
@@ -15,8 +15,10 @@ uses, and set SB_I_NFS4ACL and SB_I_NFS41ACL on a cifsacl mount.  A
 SID the mount maps to a uid or gid, through the cifs.idmap upcall or
 with idsfromsid the Unix SIDs, is shown as that id, and a uid or gid
 is written as the SID chown would give it; any other SID is shown as
-its string.  Whether the ACL may be changed is the server's decision,
-as it is for system.cifs_acl.
+its string.  Only the owner or a capable user may change the ACL, as
+with chmod and on NTFS: the server checks the mount's credentials, not
+those of the NFS client nfsd acts for.  Reading it is left to the
+server, as for system.cifs_acl.
 
 sid_to_id() falls back to the uid and gid of the mount where a SID has
 no mapping.  That is right for the owner of a file, but in an ACL it
@@ -26,10 +28,10 @@ lookup without the fallback.
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/smb/client/Kconfig     |   1 +
- fs/smb/client/cifsacl.c   | 261 +++++++++++++++++++++++++++++---------
+ fs/smb/client/cifsacl.c   | 267 ++++++++++++++++++++++++++++++--------
  fs/smb/client/cifsfs.c    |   7 +
  fs/smb/client/cifsproto.h |   6 +
- 4 files changed, 218 insertions(+), 57 deletions(-)
+ 4 files changed, 224 insertions(+), 57 deletions(-)
 
 diff --git a/fs/smb/client/Kconfig b/fs/smb/client/Kconfig
 index a389a05288..a704442538 100644
@@ -44,7 +46,7 @@ index a389a05288..a704442538 100644
  	  This is the client VFS module for the SMB3 family of network file
  	  protocols (including the most recent, most secure dialect SMB3.1.1).
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index fd5a0b72f5..4420027b0d 100644
+index fd5a0b72f5..3647399f83 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -24,6 +24,7 @@
@@ -191,7 +193,7 @@ index fd5a0b72f5..4420027b0d 100644
  	if (sidtype == SIDOWNER)
  		fattr->cf_uid = fuid;
  	else
-@@ -2044,3 +2030,164 @@ int cifs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+@@ -2044,3 +2030,170 @@ int cifs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
  	return -EOPNOTSUPP;
  #endif
  }
@@ -324,7 +326,13 @@ index fd5a0b72f5..4420027b0d 100644
 +	int aclflag = type == NFS4ACL_SACL ? CIFS_ACL_SACL : CIFS_ACL_DACL;
 +	int rc;
 +
-+	/* Who may is the server's decision: the ACL can grant WRITE_DAC. */
++	/*
++	 * The server decides too, but for the mount's user, not for the NFS
++	 * client nfsd acts for: the ACL is the owner's, as chmod and as on
++	 * NTFS.
++	 */
++	if (!inode_owner_or_capable(idmap, inode))
++		return -EPERM;
 +	old = cifs_nfs4_get_sd(dentry, type, &old_len);
 +	if (IS_ERR(old))
 +		return PTR_ERR(old);

@@ -1,4 +1,4 @@
-From 9c61bb415f0f2d4bf159c1d31a8ffb582a2e4894 Mon Sep 17 00:00:00 2001
+From 76519246ce81fd8eb06cd10d66dbe7a8506f34dc Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 21 Dec 2026 23:57:20 +0900
 Subject: [PATCH 07/12] smb: let the user of the descriptor conversion map SIDs
@@ -20,9 +20,9 @@ the end.
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/ntfs/secure.c            |  6 ++--
- fs/smb/common/smb_nfs4acl.c | 61 ++++++++++++++++++++++++++++---------
+ fs/smb/common/smb_nfs4acl.c | 64 +++++++++++++++++++++++++++++--------
  fs/smb/common/smb_nfs4acl.h | 25 +++++++++++++--
- 3 files changed, 73 insertions(+), 19 deletions(-)
+ 3 files changed, 76 insertions(+), 19 deletions(-)
 
 diff --git a/fs/ntfs/secure.c b/fs/ntfs/secure.c
 index ebd316a75e..77e35fa811 100644
@@ -50,7 +50,7 @@ index ebd316a75e..77e35fa811 100644
  	if (IS_ERR(sd))
  		return PTR_ERR(sd);
 diff --git a/fs/smb/common/smb_nfs4acl.c b/fs/smb/common/smb_nfs4acl.c
-index ce30143f4a..8ec51eba0c 100644
+index ce30143f4a..f7bde25a45 100644
 --- a/fs/smb/common/smb_nfs4acl.c
 +++ b/fs/smb/common/smb_nfs4acl.c
 @@ -42,8 +42,9 @@
@@ -170,7 +170,7 @@ index ce30143f4a..8ec51eba0c 100644
 +			  const struct ntsd_idmap *map, u8 *out, size_t *len)
  {
 -	size_t size = sizeof(struct smb_acl);
-+	size_t size = sizeof(struct smb_acl), room = *len;
++	size_t size = sizeof(struct smb_acl), room = out ? *len : 0;
  	u16 count = 0;
  	u32 i;
  	int err;
@@ -189,7 +189,17 @@ index ce30143f4a..8ec51eba0c 100644
  		if (out) {
  			struct smb_ace *nt = (struct smb_ace *)(out + size);
  
-@@ -639,6 +666,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
+@@ -612,6 +639,9 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
+ 			p += ace_size;
+ 			if (!ntsd_kept_in_sacl(ace))
+ 				continue;
++			/* Pushed along by an id that mapped to a longer SID. */
++			if (out && ace_size > room - size)
++				return -EAGAIN;
+ 			if (out)
+ 				memcpy(out + size, ace, ace_size);
+ 			size += ace_size;
+@@ -639,6 +669,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
   * @type: NFS4ACL_ACL or NFS4ACL_DACL to replace the DACL, NFS4ACL_SACL to
   *	replace the audit and alarm entries of the SACL
   * @acl: the ACL
@@ -197,7 +207,7 @@ index ce30143f4a..8ec51eba0c 100644
   * @sd_len: the length of the result
   *
   * The owner, group and the other ACL are kept from @old_sd.
-@@ -647,7 +675,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
+@@ -647,7 +678,7 @@ static int ntsd_build_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type,
   */
  void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
  			 enum nfs4_acl_type type, const struct nfs4_acl *acl,
@@ -206,7 +216,7 @@ index ce30143f4a..8ec51eba0c 100644
  {
  	bool sacl = type == NFS4ACL_SACL;
  	const struct smb_acl *other;
-@@ -666,7 +694,7 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
+@@ -666,7 +697,7 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
  		memset(&v, 0, sizeof(v));
  	}
  
@@ -215,7 +225,7 @@ index ce30143f4a..8ec51eba0c 100644
  			     &new_len);
  	if (err)
  		return ERR_PTR(err);
-@@ -698,8 +726,13 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
+@@ -698,8 +729,13 @@ void *ntsd_from_nfs4_acl(const void *old_sd, size_t old_len,
  			sd->sacloffset = cpu_to_le32(off);
  		off += other_len;
  	}

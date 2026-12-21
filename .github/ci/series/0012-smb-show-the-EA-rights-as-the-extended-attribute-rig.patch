@@ -1,4 +1,4 @@
-From 70b0828ce600aaaadd290b0a530458abc0360be6 Mon Sep 17 00:00:00 2001
+From b6b852def40c2e6b6b79cb51bf46cf9393410641 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 22 Dec 2026 02:08:15 +0900
 Subject: [PATCH 12/12] smb: show the EA rights as the extended attribute
@@ -25,7 +25,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 57 insertions(+), 9 deletions(-)
 
 diff --git a/fs/smb/common/smb_nfs4acl.c b/fs/smb/common/smb_nfs4acl.c
-index 8ec51eba0c..c57bc1b9a8 100644
+index f7bde25a45..18ce8a234a 100644
 --- a/fs/smb/common/smb_nfs4acl.c
 +++ b/fs/smb/common/smb_nfs4acl.c
 @@ -32,15 +32,28 @@
