@@ -7,6 +7,7 @@
 #include <linux/mount.h>
 #include <linux/nfs4_mount.h>
 #include <linux/nfs_fs.h>
+#include <linux/nfs_reexport.h>
 #include <linux/nfs_ssc.h>
 #include "delegation.h"
 #include "internal.h"
@@ -21,7 +22,7 @@
 static int nfs4_write_inode(struct inode *inode, struct writeback_control *wbc);
 static void nfs4_evict_inode(struct inode *inode);
 
-static const struct super_operations nfs4_sops = {
+const struct super_operations nfs4_sops = {
 	.alloc_inode	= nfs_alloc_inode,
 	.free_inode	= nfs_free_inode,
 	.write_inode	= nfs4_write_inode,
@@ -285,6 +286,7 @@ static int __init init_nfs_v4(void)
 #ifdef CONFIG_NFS_V4_2
 	nfs42_ssc_register_ops();
 #endif
+	nfs_reexport_register(&nfs4_reexport_ops);
 	register_nfs_version(&nfs_v4);
 	return 0;
 out2:
@@ -301,6 +303,7 @@ static void __exit exit_nfs_v4(void)
 	nfs4_pnfs_v3_ds_connect_unload();
 
 	unregister_nfs_version(&nfs_v4);
+	nfs_reexport_unregister();
 #ifdef CONFIG_NFS_V4_2
 	nfs4_xattr_cache_exit();
 	nfs42_ssc_unregister_ops();
