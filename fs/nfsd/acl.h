@@ -58,6 +58,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
 __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
 			 enum nfs_ftype4 type, struct nfs4_acl *acl,
 			 struct nfsd_attrs *attr);
+__be32 nfsd4_acl41_to_attr(struct svc_rqst *rqstp, struct nfs4_acl *dacl,
+			   struct nfs4_acl *sacl, struct nfsd_attrs *attr);
 
 /* A re-exported NFSv4 mount: its server's ACLs are passed through as they are. */
 static inline bool nfsd4_acl_passthrough(const struct inode *inode,
