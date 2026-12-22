@@ -35,11 +35,11 @@
 #include <linux/fileattr.h>
 
 #ifdef CONFIG_NFSD_V4
-#include "acl.h"
 #include "idmap.h"
 #endif /* CONFIG_NFSD_V4 */
 
 #include "nfsd.h"
+#include "acl.h"
 #include "auth.h"
 #include "nfserr.h"
 #include "nfs4ctl.h"
@@ -111,6 +111,7 @@ nfserrno(int errno)
 		{ nfserr_io, -EBADMSG },
 		{ nfserr_symlink, -ELOOP },
 		{ nfserr_wrong_type, -EFTYPE },
+		{ nfserr_badowner, -NFS4ERR_BADOWNER },
 	};
 	int	i;
 
@@ -692,6 +693,8 @@ retry:
 		else
 			attr->na_paclerr = -EINVAL;
 	}
+	if (IS_ENABLED(CONFIG_NFSD_V4))
+		nfsd4_set_passthrough_acls(dentry, attr);
 out_fill_attrs:
 	/*
 	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
