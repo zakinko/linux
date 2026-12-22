@@ -171,10 +171,12 @@ if VER == '4.2':
         n, t = struct.unpack_from('Ii', buf, 0)
         return t, buf.raw[8:8 + n]
 
+    # O_PATH: only the decoding, as nfsd does it; an open would need a new
+    # SMB open by name.
     def h2fd(t, fh):
         mfd = os.open(SM, os.O_RDONLY | os.O_DIRECTORY)
         buf = ctypes.create_string_buffer(struct.pack('Ii', len(fh), t) + fh)
-        fd = libc.open_by_handle_at(mfd, buf, os.O_RDONLY)
+        fd = libc.open_by_handle_at(mfd, buf, os.O_PATH)
         e = ctypes.get_errno()
         os.close(mfd)
         if fd < 0:
@@ -200,6 +202,17 @@ if VER == '4.2':
         e = h2(t, fh)
         ok('open file whose name went away: handle still resolves', e == 0,
            os.strerror(e) if e else '')
+
+    # The same through NFS: a file open over NFS, unlinked on the SMB mount
+    # behind nfsd's back, still reads through the open.
+    p = C + '/' + tag('hn')
+    wr(p, b'nfs open')
+    with open(p, 'rb') as f:
+        os.unlink(SM + '/' + tag('hn'))
+        drop()
+        e = err(lambda: os.pread(f.fileno(), 8, 0))
+        ok('file open over NFS and unlinked on the SMB mount still reads',
+           e == 0, os.strerror(e) if e else '')
 
 # The SMB server stops for a while: a handle of a cached file must not
 # turn stale, but wait for it (NFS4ERR_DELAY) and work once it is back.
