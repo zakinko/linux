@@ -351,13 +351,14 @@ if e == 0:
     f = C + '/' + rel
     cur = os.getxattr(f, 'system.nfs4_dacl')
     print('INFO: %s owner of the file over NFS: %d' % (SRV, os.stat(f).st_uid))
-    # Drop the client's ACL cache first, so each read goes to nfsd.
-    drop()
-    e = as_uid(1001, lambda: os.getxattr(f, 'system.nfs4_dacl'))
+    # The NFS client keeps one cached ACL per inode, whoever read it, so
+    # read a file nobody has read over NFS yet, the non-owner first.
+    wr(SM + '/' + tag('aclr'), b'r')
+    fr = C + '/' + tag('aclr')
+    e = as_uid(1001, lambda: os.getxattr(fr, 'system.nfs4_dacl'))
     ok('dacl read by a user who is not the owner is refused',
        e in (errno.EPERM, errno.EACCES), os.strerror(e) if e else 'success')
-    drop()
-    e = as_uid(1000, lambda: os.getxattr(f, 'system.nfs4_dacl'))
+    e = as_uid(1000, lambda: os.getxattr(fr, 'system.nfs4_dacl'))
     ok('dacl read by the owner', e == 0, os.strerror(e) if e else '')
     e = as_uid(1001, lambda: os.setxattr(f, 'system.nfs4_dacl', cur))
     ok('dacl set by a user who is not the owner is refused',
