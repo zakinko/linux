@@ -338,8 +338,8 @@ if e == 0:
     ok('inherited ACEs over NFS are what the server holds',
        got == [(t, f, wire(nt_to_nfs(m)), w) for t, f, m, w in nt], got)
     # Only the owner (the mount's uid=1000, which every SID without a
-    # mapping falls back to) or root may change the ACL: nfsd acts with
-    # the client's ids, the server sees the mount's.
+    # mapping falls back to) or root may read or change the ACL: nfsd
+    # acts with the client's ids, the server sees the mount's.
     def as_uid(uid, fn):
         pid = os.fork()
         if pid == 0:
@@ -351,6 +351,14 @@ if e == 0:
     f = C + '/' + rel
     cur = os.getxattr(f, 'system.nfs4_dacl')
     print('INFO: %s owner of the file over NFS: %d' % (SRV, os.stat(f).st_uid))
+    # Drop the client's ACL cache first, so each read goes to nfsd.
+    drop()
+    e = as_uid(1001, lambda: os.getxattr(f, 'system.nfs4_dacl'))
+    ok('dacl read by a user who is not the owner is refused',
+       e in (errno.EPERM, errno.EACCES), os.strerror(e) if e else 'success')
+    drop()
+    e = as_uid(1000, lambda: os.getxattr(f, 'system.nfs4_dacl'))
+    ok('dacl read by the owner', e == 0, os.strerror(e) if e else '')
     e = as_uid(1001, lambda: os.setxattr(f, 'system.nfs4_dacl', cur))
     ok('dacl set by a user who is not the owner is refused',
        e in (errno.EPERM, errno.EACCES), os.strerror(e) if e else 'success')
