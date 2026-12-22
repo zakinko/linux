@@ -24,6 +24,14 @@ enum nfs4_acl_whotype {
 	NFS4_ACL_WHO_OWNER,
 	NFS4_ACL_WHO_GROUP,
 	NFS4_ACL_WHO_EVERYONE,
+	NFS4_ACL_WHO_STRING,	/* a name with no local id */
+};
+
+enum nfs4_acl_type {
+	NFS4ACL_NONE = 0,
+	NFS4ACL_ACL,
+	NFS4ACL_DACL,
+	NFS4ACL_SACL,
 };
 
 struct nfs4_ace {
@@ -34,10 +42,15 @@ struct nfs4_ace {
 	union {
 		kuid_t	who_uid;
 		kgid_t	who_gid;
+		struct {
+			const char	*who_str;
+			uint32_t	who_strlen;
+		};
 	};
 };
 
 struct nfs4_acl {
+	uint32_t	flag;		/* dacl and sacl only */
 	uint32_t	naces;
 	struct nfs4_ace	aces[];
 };
