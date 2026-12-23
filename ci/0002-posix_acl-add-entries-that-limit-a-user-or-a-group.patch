@@ -1,0 +1,401 @@
+From a76532cbff05f84c251d66d4751f8f14a1c74c03 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 23 Dec 2026 20:37:18 +0900
+Subject: [PATCH 2/2] posix_acl: add entries that limit a user or a group
+
+A POSIX ACL can only add up what the groups of a user are given. There is
+no way to say that the members of a group get no more than read access,
+whatever else gives them more.
+
+Add ACL_LIMIT_USER and ACL_LIMIT_GROUP. The other entries decide first, as
+they do now, and then every limit that matches takes away what it does not
+contain. The order of the limits does not matter, and none applies to the
+owner. chmod(2) leaves them alone, so nobody gets more than the mode.
+
+An ACL without limits works and is stored as before. A kernel that does
+not know the entries cannot read an ACL that has them, and refuses access
+to everybody but the owner.
+
+This is a prototype. Only ext4, xfs and the filesystems that store the
+xattr as it is can hold the entries.
+---
+ fs/ext4/acl.c                  |  4 ++
+ fs/nfs_common/nfsacl.c         |  4 ++
+ fs/nfsd/nfs4acl.c              | 22 +++++++++
+ fs/overlayfs/inode.c           |  2 +
+ fs/posix_acl.c                 | 84 ++++++++++++++++++++++++++++++++--
+ fs/xfs/xfs_acl.c               |  4 ++
+ include/uapi/linux/posix_acl.h |  2 +
+ 7 files changed, 118 insertions(+), 4 deletions(-)
+
+diff --git a/fs/ext4/acl.c b/fs/ext4/acl.c
+index 59fac55..da2216c 100644
+--- a/fs/ext4/acl.c
++++ b/fs/ext4/acl.c
+@@ -55,6 +55,7 @@ ext4_acl_from_disk(const void *value, size_t size)
+ 			break;
+ 
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			value = (char *)value + sizeof(ext4_acl_entry);
+ 			if ((char *)value > end)
+ 				goto fail;
+@@ -63,6 +64,7 @@ ext4_acl_from_disk(const void *value, size_t size)
+ 					  le32_to_cpu(entry->e_id));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			value = (char *)value + sizeof(ext4_acl_entry);
+ 			if ((char *)value > end)
+ 				goto fail;
+@@ -108,11 +110,13 @@ ext4_acl_to_disk(const struct posix_acl *acl, size_t *size)
+ 		entry->e_perm = cpu_to_le16(acl_e->e_perm);
+ 		switch (acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			entry->e_id = cpu_to_le32(
+ 				from_kuid(&init_user_ns, acl_e->e_uid));
+ 			e += sizeof(ext4_acl_entry);
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			entry->e_id = cpu_to_le32(
+ 				from_kgid(&init_user_ns, acl_e->e_gid));
+ 			e += sizeof(ext4_acl_entry);
+diff --git a/fs/nfs_common/nfsacl.c b/fs/nfs_common/nfsacl.c
+index 25f450a..96f1798 100644
+--- a/fs/nfs_common/nfsacl.c
++++ b/fs/nfs_common/nfsacl.c
+@@ -67,9 +67,11 @@ xdr_nfsace_encode(struct xdr_array2_desc *desc, void *elem)
+ 			*p++ = htonl(from_kgid(&init_user_ns, nfsacl_desc->gid));
+ 			break;
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			*p++ = htonl(from_kuid(&init_user_ns, entry->e_uid));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			*p++ = htonl(from_kgid(&init_user_ns, entry->e_gid));
+ 			break;
+ 		default:  /* Solaris depends on that! */
+@@ -172,11 +174,13 @@ xdr_nfsace_decode(struct xdr_array2_desc *desc, void *elem)
+ 
+ 	switch(entry->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			entry->e_uid = make_kuid(&init_user_ns, id);
+ 			if (!uid_valid(entry->e_uid))
+ 				return -EINVAL;
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			entry->e_gid = make_kgid(&init_user_ns, id);
+ 			if (!gid_valid(entry->e_gid))
+ 				return -EINVAL;
+diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
+index a0cf164..6d8efbb 100644
+--- a/fs/nfsd/nfs4acl.c
++++ b/fs/nfsd/nfs4acl.c
+@@ -238,6 +238,7 @@ _posix_to_nfsv4_one(struct posix_acl *pacl, struct nfs4_acl *acl,
+ 	unsigned short deny;
+ 	int eflag = ((flags & NFS4_ACL_TYPE_DEFAULT) ?
+ 		NFS4_INHERITANCE_FLAGS | NFS4_ACE_INHERIT_ONLY_ACE : 0);
++	int i;
+ 
+ 	BUG_ON(pacl->a_count < 3);
+ 	summarize_posix_acl(pacl, &pas);
+@@ -269,6 +270,27 @@ _posix_to_nfsv4_one(struct posix_acl *pacl, struct nfs4_acl *acl,
+ 	acl->naces++;
+ 	pa++;
+ 
++	/* Nothing after the owner can give what a limit denies. */
++	for (i = 0; i < pacl->a_count; i++) {
++		const struct posix_acl_entry *lim = &pacl->a_entries[i];
++
++		if (lim->e_tag != ACL_LIMIT_USER &&
++		    lim->e_tag != ACL_LIMIT_GROUP)
++			continue;
++		ace->type = NFS4_ACE_ACCESS_DENIED_ACE_TYPE;
++		ace->flag = eflag;
++		ace->access_mask = deny_mask_from_posix(~lim->e_perm, flags);
++		ace->whotype = NFS4_ACL_WHO_NAMED;
++		if (lim->e_tag == ACL_LIMIT_USER) {
++			ace->who_uid = lim->e_uid;
++		} else {
++			ace->flag |= NFS4_ACE_IDENTIFIER_GROUP;
++			ace->who_gid = lim->e_gid;
++		}
++		ace++;
++		acl->naces++;
++	}
++
+ 	while (pa->e_tag == ACL_USER) {
+ 		deny = ~(pa->e_perm & pas.mask);
+ 		deny &= pas.groups | pas.group | pas.other;
+diff --git a/fs/overlayfs/inode.c b/fs/overlayfs/inode.c
+index f1c6df3..54b5f33 100644
+--- a/fs/overlayfs/inode.c
++++ b/fs/overlayfs/inode.c
+@@ -367,10 +367,12 @@ static void ovl_idmap_posix_acl(const struct inode *realinode,
+ 		struct posix_acl_entry *e = &acl->a_entries[i];
+ 		switch (e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			vfsuid = make_vfsuid(idmap, fs_userns, e->e_uid);
+ 			e->e_uid = vfsuid_into_kuid(vfsuid);
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			vfsgid = make_vfsgid(idmap, fs_userns, e->e_gid);
+ 			e->e_gid = vfsgid_into_kgid(vfsgid);
+ 			break;
+diff --git a/fs/posix_acl.c b/fs/posix_acl.c
+index 9256607..407ce9f 100644
+--- a/fs/posix_acl.c
++++ b/fs/posix_acl.c
+@@ -245,6 +245,7 @@ posix_acl_valid(struct user_namespace *user_ns, const struct posix_acl *acl)
+ 	const struct posix_acl_entry *pa, *pe;
+ 	int state = ACL_USER_OBJ;
+ 	int needs_mask = 0;
++	int has_mask = 0;
+ 
+ 	FOREACH_ACL_ENTRY(pa, acl, pe) {
+ 		if (pa->e_perm & ~(ACL_READ|ACL_WRITE|ACL_EXECUTE))
+@@ -284,6 +285,7 @@ posix_acl_valid(struct user_namespace *user_ns, const struct posix_acl *acl)
+ 				if (state != ACL_GROUP)
+ 					return -EINVAL;
+ 				state = ACL_OTHER;
++				has_mask = 1;
+ 				break;
+ 
+ 			case ACL_OTHER:
+@@ -294,11 +296,33 @@ posix_acl_valid(struct user_namespace *user_ns, const struct posix_acl *acl)
+ 				}
+ 				return -EINVAL;
+ 
++			/*
++			 * Limits come last.  They need a mask, as the other
++			 * entries with an id do: ext2, ext4 and others tell
++			 * the number of entries from the size, and count on
++			 * four without an id.
++			 */
++			case ACL_LIMIT_USER:
++				if (state != 0 || !has_mask)
++					return -EINVAL;
++				if (!kuid_has_mapping(user_ns, pa->e_uid))
++					return -EINVAL;
++				break;
++
++			case ACL_LIMIT_GROUP:
++				if ((state != 0 && state != ACL_LIMIT_GROUP) ||
++				    !has_mask)
++					return -EINVAL;
++				if (!kgid_has_mapping(user_ns, pa->e_gid))
++					return -EINVAL;
++				state = ACL_LIMIT_GROUP;
++				break;
++
+ 			default:
+ 				return -EINVAL;
+ 		}
+ 	}
+-	if (state == 0)
++	if (state == 0 || state == ACL_LIMIT_GROUP)
+ 		return 0;
+ 	return -EINVAL;
+ }
+@@ -339,6 +363,8 @@ posix_acl_equiv_mode(const struct posix_acl *acl, umode_t *mode_p)
+ 				break;
+ 			case ACL_USER:
+ 			case ACL_GROUP:
++			case ACL_LIMIT_USER:
++			case ACL_LIMIT_GROUP:
+ 				not_equiv = 1;
+ 				break;
+ 			default:
+@@ -373,9 +399,44 @@ posix_acl_from_mode(umode_t mode, gfp_t flags)
+ }
+ EXPORT_SYMBOL(posix_acl_from_mode);
+ 
++/*
++ * Return 0 if no limit from @pa on takes any of @want away from current.
++ * All that match apply, so their order does not matter.
++ */
++static int
++posix_acl_check_limits(const struct mnt_idmap *idmap,
++		       struct user_namespace *fs_userns,
++		       const struct posix_acl_entry *pa,
++		       const struct posix_acl_entry *pe, int want)
++{
++	vfsuid_t vfsuid;
++	vfsgid_t vfsgid;
++
++	for (; pa != pe; pa++) {
++		if ((pa->e_perm & want) == want)
++			continue;
++		switch (pa->e_tag) {
++		case ACL_LIMIT_USER:
++			vfsuid = make_vfsuid(idmap, fs_userns, pa->e_uid);
++			if (vfsuid_eq_kuid(vfsuid, current_fsuid()))
++				return -EACCES;
++			break;
++		case ACL_LIMIT_GROUP:
++			vfsgid = make_vfsgid(idmap, fs_userns, pa->e_gid);
++			if (vfsgid_in_group_p(vfsgid))
++				return -EACCES;
++			break;
++		}
++	}
++	return 0;
++}
++
+ /*
+  * Return 0 if current is granted want access to the inode
+  * by the acl. Returns -E... otherwise.
++ *
++ * The entries before the limits decide as they do without any.  The limits
++ * can only take away from that, and do not apply to the owner.
+  */
+ int
+ posix_acl_permission(const struct mnt_idmap *idmap, struct inode *inode,
+@@ -437,15 +498,18 @@ mask:
+ 	for (mask_obj = pa+1; mask_obj != pe; mask_obj++) {
+ 		if (mask_obj->e_tag == ACL_MASK) {
+ 			if ((pa->e_perm & mask_obj->e_perm & want) == want)
+-				return 0;
++				goto limits;
+ 			return -EACCES;
+ 		}
+ 	}
+ 
+ check_perm:
+-	if ((pa->e_perm & want) == want)
++	if ((pa->e_perm & want) != want)
++		return -EACCES;
++	if (pa->e_tag == ACL_USER_OBJ)
+ 		return 0;
+-	return -EACCES;
++limits:
++	return posix_acl_check_limits(idmap, fs_userns, pa + 1, pe, want);
+ }
+ 
+ /*
+@@ -474,6 +538,8 @@ static int posix_acl_create_masq(struct posix_acl *acl, umode_t *mode_p)
+ 
+ 			case ACL_USER:
+ 			case ACL_GROUP:
++			case ACL_LIMIT_USER:
++			case ACL_LIMIT_GROUP:
+ 				not_equiv = 1;
+ 				break;
+ 
+@@ -528,6 +594,8 @@ static int __posix_acl_chmod_masq(struct posix_acl *acl, umode_t mode)
+ 
+ 			case ACL_USER:
+ 			case ACL_GROUP:
++			case ACL_LIMIT_USER:
++			case ACL_LIMIT_GROUP:
+ 				break;
+ 
+ 			case ACL_GROUP_OBJ:
+@@ -807,12 +875,14 @@ struct posix_acl *posix_acl_from_xattr(struct user_namespace *userns,
+ 				break;
+ 
+ 			case ACL_USER:
++			case ACL_LIMIT_USER:
+ 				acl_e->e_uid = make_kuid(userns,
+ 						le32_to_cpu(entry->e_id));
+ 				if (!uid_valid(acl_e->e_uid))
+ 					goto fail;
+ 				break;
+ 			case ACL_GROUP:
++			case ACL_LIMIT_GROUP:
+ 				acl_e->e_gid = make_kgid(userns,
+ 						le32_to_cpu(entry->e_id));
+ 				if (!gid_valid(acl_e->e_gid))
+@@ -857,10 +927,12 @@ posix_acl_to_xattr(struct user_namespace *user_ns, const struct posix_acl *acl,
+ 		ext_entry->e_perm = cpu_to_le16(acl_e->e_perm);
+ 		switch(acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			ext_entry->e_id =
+ 				cpu_to_le32(from_kuid(user_ns, acl_e->e_uid));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			ext_entry->e_id =
+ 				cpu_to_le32(from_kgid(user_ns, acl_e->e_gid));
+ 			break;
+@@ -919,11 +991,13 @@ static ssize_t vfs_posix_acl_to_xattr(const struct mnt_idmap *idmap,
+ 		ext_entry->e_perm = cpu_to_le16(acl_e->e_perm);
+ 		switch(acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			vfsuid = make_vfsuid(idmap, fs_userns, acl_e->e_uid);
+ 			ext_entry->e_id = cpu_to_le32(from_kuid(
+ 				caller_userns, vfsuid_into_kuid(vfsuid)));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			vfsgid = make_vfsgid(idmap, fs_userns, acl_e->e_gid);
+ 			ext_entry->e_id = cpu_to_le32(from_kgid(
+ 				caller_userns, vfsgid_into_kgid(vfsgid)));
+@@ -1067,10 +1141,12 @@ static int vfs_set_acl_idmapped_mnt(const struct mnt_idmap *idmap,
+ 
+ 		switch (acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			acl_e->e_uid = from_vfsuid(idmap, fs_userns,
+ 						   VFSUIDT_INIT(acl_e->e_uid));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			acl_e->e_gid = from_vfsgid(idmap, fs_userns,
+ 						   VFSGIDT_INIT(acl_e->e_gid));
+ 			break;
+diff --git a/fs/xfs/xfs_acl.c b/fs/xfs/xfs_acl.c
+index 20d87b5..058cd5f 100644
+--- a/fs/xfs/xfs_acl.c
++++ b/fs/xfs/xfs_acl.c
+@@ -71,10 +71,12 @@ xfs_acl_from_disk(
+ 
+ 		switch (acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			acl_e->e_uid = make_kuid(&init_user_ns,
+ 						 be32_to_cpu(ace->ae_id));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			acl_e->e_gid = make_kgid(&init_user_ns,
+ 						 be32_to_cpu(ace->ae_id));
+ 			break;
+@@ -109,10 +111,12 @@ xfs_acl_to_disk(struct xfs_acl *aclp, const struct posix_acl *acl)
+ 		ace->ae_tag = cpu_to_be32(acl_e->e_tag);
+ 		switch (acl_e->e_tag) {
+ 		case ACL_USER:
++		case ACL_LIMIT_USER:
+ 			ace->ae_id = cpu_to_be32(
+ 					from_kuid(&init_user_ns, acl_e->e_uid));
+ 			break;
+ 		case ACL_GROUP:
++		case ACL_LIMIT_GROUP:
+ 			ace->ae_id = cpu_to_be32(
+ 					from_kgid(&init_user_ns, acl_e->e_gid));
+ 			break;
+diff --git a/include/uapi/linux/posix_acl.h b/include/uapi/linux/posix_acl.h
+index 217e4e2..02e4cd4 100644
+--- a/include/uapi/linux/posix_acl.h
++++ b/include/uapi/linux/posix_acl.h
+@@ -31,6 +31,8 @@
+ #define ACL_GROUP		(0x08)
+ #define ACL_MASK		(0x10)
+ #define ACL_OTHER		(0x20)
++#define ACL_LIMIT_USER		(0x40)	/* the most that a user can get */
++#define ACL_LIMIT_GROUP		(0x80)	/* the most that a member can get */
+ 
+ /* permissions in the e_perm field */
+ #define ACL_READ		(0x04)
+-- 
+2.54.0 (Apple Git-157)
+

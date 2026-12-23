@@ -1,0 +1,86 @@
+name: posix-acl-limit
+on: push
+concurrency: { group: posix-acl-limit, cancel-in-progress: true }
+env:
+  SHA: eff2527c79d4b233fb7b57dcd499dcf2945a3f1c
+  CCACHE_DIR: /home/runner/.cache/ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
+  KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+  KBUILD_BUILD_HOST: ci
+  KBUILD_BUILD_USER: ci
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { k: [base, limit, debug] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ci }
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: cc-limit-${{ matrix.k }}-${{ github.run_id }}
+          restore-keys: cc-limit-${{ matrix.k }}-
+      - run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y virtme-ng libelf-dev flex bison bc libssl-dev sparse ccache > /dev/null
+      - name: Build
+        run: |
+          git init -q l; cd l
+          git fetch -q --depth 1 https://github.com/zakinko/linux $SHA && git checkout -q FETCH_HEAD
+          P="$GITHUB_WORKSPACE/ci/ci"; am="git -c user.name=ci -c user.email=ci@invalid am -q"
+          $am $P/0001*.patch
+          [ ${{ matrix.k }} = base ] || $am $P/0002*.patch
+          vng --kconfig
+          scripts/config -e EXT4_FS -e EXT4_FS_POSIX_ACL -e XFS_FS -e XFS_POSIX_ACL -e TMPFS -e TMPFS_POSIX_ACL -e BLK_DEV_LOOP -e OVERLAY_FS -e NFSD -e NFSD_V3_ACL -e NFSD_V4 -e NFS_FS -e NFS_V3 -e NFS_V3_ACL -e NFS_V4 -e NFS_V4_1 -e NFS_V4_2 -e INET -e USER_NS -d DEBUG_INFO_BTF
+          [ ${{ matrix.k }} != debug ] || scripts/config -e KASAN -e PROVE_LOCKING -e UBSAN
+          make -s olddefconfig
+          for c in EXT4_FS_POSIX_ACL XFS_POSIX_ACL TMPFS_POSIX_ACL OVERLAY_FS NFSD_V3_ACL NFSD_V4 NFS_V3_ACL NFS_V4_2; do
+            grep -qx "CONFIG_$c=y" .config || { echo "not set: $c"; exit 1; }
+          done
+          make CC='ccache gcc' -j$(nproc) -s bzImage
+          cp arch/x86/boot/bzImage ../bz-${{ matrix.k }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "bz-${{ matrix.k }}", path: "bz-${{ matrix.k }}", retention-days: 3 }
+      - uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: cc-limit-${{ matrix.k }}-${{ github.run_id }}
+      - name: Warnings in the files it touches, before and after
+        if: matrix.k == 'limit'
+        run: |
+          cd l; O="fs/namei.o fs/posix_acl.o fs/ext4/acl.o fs/xfs/xfs_acl.o fs/overlayfs/inode.o fs/nfs_common/nfsacl.o fs/nfsd/nfs4acl.o"
+          w() {
+            rm -f $O
+            { make -k W=123 C=2 $O 2>&1 || true; } | grep -E 'warning|error' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort | uniq -c > $1 || true
+            wc -l $1
+          }
+          H=$(git rev-parse HEAD); w ../w1; git checkout -q HEAD~2; w ../w0; git checkout -q $H
+          diff ../w0 ../w1 && echo "no new warnings" || true
+          scripts/checkpatch.pl --strict "$GITHUB_WORKSPACE"/ci/ci/0002*.patch || true
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: k }
+      - run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y virtme-ng qemu-system-x86 nfs-kernel-server nfs4-acl-tools acl attr xfsprogs rpcbind rsync busybox-static > /dev/null
+          sudo systemctl stop nfs-kernel-server rpcbind rpcbind.socket || true
+          sudo chmod 666 /dev/kvm; mkdir -p /home/runner/img
+      - name: Test
+        run: |
+          for k in limit base debug; do
+            echo "::group::$k"
+            timeout 700 vng -r k/bz-$k --user root --rw --memory 4G --cpus 4 -- sh $PWD/ci/guest.sh $k $PWD/ci 2>&1 | tee -a log
+            echo "::endgroup::"
+          done
+          tr -d '\r' < log > l2
+          grep -E '^(PASS|FAIL|SPEED|END)' l2
+          [ $(grep -c '^END' l2) = 3 ] && ! grep -q '^FAIL' l2
