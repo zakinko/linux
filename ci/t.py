@@ -29,6 +29,9 @@ def probe(files,uid,gs):
         os.setgroups(gs); os.setresgid(2300,2300,2300); os.setresuid(uid,uid,uid); out=bytearray()
         for f in files:
             v=0
+            try: os.close(os.open(f,os.O_RDONLY))
+            except OSError as x:
+                if x.errno==22: out+=struct.pack('<H',0xffff); continue
             for n,fl in enumerate((os.O_RDONLY,os.O_WRONLY,os.O_RDWR)):
                 try: os.close(os.open(f,fl)); v|=1<<n
                 except PermissionError: pass
@@ -64,7 +67,9 @@ def fuzz(name,d,via=None,opt=''):
         if unpack(os.getxattr('%s/f%d'%(d,i),XA))!=[(t,p,x&0xffffffff) for t,p,x in e] and len(ex)<4: ex.append('stored ACL differs: %s'%e)
     for uid,gs in WHO:
         for e,got in zip(acls,probe(fs,uid,gs)):
-            w=expect(e,uid,gs); c+=10; wide+=bin(got&~w).count('1'); narrow+=bin(w&~got).count('1')
+            w=expect(e,uid,gs); c+=10
+            if opt=='nfs': got&=0x5f; w&=0x5f    # the server is asked for r, w and x one by one
+            wide+=bin(got&~w).count('1'); narrow+=bin(w&~got).count('1')
             if got!=w and len(ex)<4: ex.append('%s %s got %x want %x'%((uid,gs),e,got,w))
     say(not wide and not narrow and not ex,'%s: %d checks, too much %d, too little %d'%(name,c,wide,narrow))
     for x in ex: print('   ',x)
@@ -76,6 +81,11 @@ def refuse(d):
       ('bad bits',b+[(M,7,-1),(O,4,-1),(LG,8,2202)]),('bad id',b+[(M,7,-1),(O,4,-1),(LG,4,-1)])):
         try: os.setxattr(f,XA,pack(e)); say(False,'accepted: '+name)
         except OSError as x: say(x.errno==22,'refused: '+name)
+    os.unlink(f)
+def unsupported(d,*err):
+    f=d+'/u'; open(f,'w').close()
+    try: os.setxattr(f,XA,pack(BASE)); say(False,'limits accepted: '+d)
+    except OSError as x: say(x.errno in map(int,err),'limits refused: %s errno %d'%(d,x.errno))
     os.unlink(f)
 BASE=[(UO,6,-1),(GO,6,-1),(M,7,-1),(O,4,-1),(LU,0,2104),(LG,4,2202)]
 def inherit(d):
@@ -138,8 +148,7 @@ def look(d):
     except OSError as e: x=e
     print('LOOK:',d,'xattr',x)
     for uid,gs in ((2101,[]),(2103,[2201]),(2103,[2201,2202]),(2104,[]),(2105,[])):
-        try: a='%x'%(probe([f],uid,gs)[0]&7)
-        except Exception as x: a=repr(x)
+        a=probe([f],uid,gs)[0]; a='refused, EINVAL' if a==0xffff else '%x'%(a&7)
         print('LOOK:   ',uid,gs,'open r/w/rw bits',a,flush=True)
 if __name__=='__main__':
     for a in sys.argv[1:]:

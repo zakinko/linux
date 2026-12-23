@@ -52,7 +52,7 @@ jobs:
       - name: Warnings in the files it touches, before and after
         if: matrix.k == 'limit'
         run: |
-          cd l; O="fs/namei.o fs/posix_acl.o fs/ext4/acl.o fs/xfs/xfs_acl.o fs/overlayfs/inode.o fs/nfs_common/nfsacl.o fs/nfsd/nfs4acl.o"
+          cd l; O="fs/namei.o fs/posix_acl.o fs/ext4/acl.o fs/overlayfs/inode.o fs/overlayfs/super.o fs/ext4/super.o mm/shmem.o fs/nfsd/nfs4acl.o"
           w() {
             rm -f $O
             { make -k W=123 C=2 $O 2>&1 || true; } | grep -E 'warning|error' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort | uniq -c > $1 || true

@@ -1,4 +1,4 @@
-From a76532cbff05f84c251d66d4751f8f14a1c74c03 Mon Sep 17 00:00:00 2001
+From 4d0e1f70b5f7f75e4b9d5ebaecf1ce293ea3265e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Wed, 23 Dec 2026 20:37:18 +0900
 Subject: [PATCH 2/2] posix_acl: add entries that limit a user or a group
@@ -16,17 +16,22 @@ An ACL without limits works and is stored as before. A kernel that does
 not know the entries cannot read an ACL that has them, and refuses access
 to everybody but the owner.
 
-This is a prototype. Only ext4, xfs and the filesystems that store the
-xattr as it is can hold the entries.
+A filesystem has to say that it can hold the entries, as ext4, tmpfs and
+overlayfs do here. xfs_repair takes them for damage and removes the ACL,
+which leaves the mode and with it more access than the ACL gave.
+
+This is a prototype.
 ---
  fs/ext4/acl.c                  |  4 ++
- fs/nfs_common/nfsacl.c         |  4 ++
- fs/nfsd/nfs4acl.c              | 22 +++++++++
+ fs/ext4/super.c                |  1 +
+ fs/nfsd/nfs4acl.c              | 22 ++++++++
  fs/overlayfs/inode.c           |  2 +
- fs/posix_acl.c                 | 84 ++++++++++++++++++++++++++++++++--
- fs/xfs/xfs_acl.c               |  4 ++
+ fs/overlayfs/super.c           |  2 +
+ fs/posix_acl.c                 | 93 ++++++++++++++++++++++++++++++++--
+ include/linux/fs/super_types.h |  1 +
  include/uapi/linux/posix_acl.h |  2 +
- 7 files changed, 118 insertions(+), 4 deletions(-)
+ mm/shmem.c                     |  1 +
+ 9 files changed, 124 insertions(+), 4 deletions(-)
 
 diff --git a/fs/ext4/acl.c b/fs/ext4/acl.c
 index 59fac55..da2216c 100644
@@ -62,36 +67,18 @@ index 59fac55..da2216c 100644
  			entry->e_id = cpu_to_le32(
  				from_kgid(&init_user_ns, acl_e->e_gid));
  			e += sizeof(ext4_acl_entry);
-diff --git a/fs/nfs_common/nfsacl.c b/fs/nfs_common/nfsacl.c
-index 25f450a..96f1798 100644
---- a/fs/nfs_common/nfsacl.c
-+++ b/fs/nfs_common/nfsacl.c
-@@ -67,9 +67,11 @@ xdr_nfsace_encode(struct xdr_array2_desc *desc, void *elem)
- 			*p++ = htonl(from_kgid(&init_user_ns, nfsacl_desc->gid));
- 			break;
- 		case ACL_USER:
-+		case ACL_LIMIT_USER:
- 			*p++ = htonl(from_kuid(&init_user_ns, entry->e_uid));
- 			break;
- 		case ACL_GROUP:
-+		case ACL_LIMIT_GROUP:
- 			*p++ = htonl(from_kgid(&init_user_ns, entry->e_gid));
- 			break;
- 		default:  /* Solaris depends on that! */
-@@ -172,11 +174,13 @@ xdr_nfsace_decode(struct xdr_array2_desc *desc, void *elem)
+diff --git a/fs/ext4/super.c b/fs/ext4/super.c
+index 880f664..10fa33b 100644
+--- a/fs/ext4/super.c
++++ b/fs/ext4/super.c
+@@ -5529,6 +5529,7 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
  
- 	switch(entry->e_tag) {
- 		case ACL_USER:
-+		case ACL_LIMIT_USER:
- 			entry->e_uid = make_kuid(&init_user_ns, id);
- 			if (!uid_valid(entry->e_uid))
- 				return -EINVAL;
- 			break;
- 		case ACL_GROUP:
-+		case ACL_LIMIT_GROUP:
- 			entry->e_gid = make_kgid(&init_user_ns, id);
- 			if (!gid_valid(entry->e_gid))
- 				return -EINVAL;
+ 	/* HSM events are allowed by default. */
+ 	sb->s_iflags |= SB_I_ALLOW_HSM;
++	sb->s_iflags |= SB_I_ACL_LIMITS;
+ 
+ 	err = ext4_check_feature_compatibility(sb, es, silent);
+ 	if (err)
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
 index a0cf164..6d8efbb 100644
 --- a/fs/nfsd/nfs4acl.c
@@ -149,8 +136,21 @@ index f1c6df3..54b5f33 100644
  			vfsgid = make_vfsgid(idmap, fs_userns, e->e_gid);
  			e->e_gid = vfsgid_into_kgid(vfsgid);
  			break;
+diff --git a/fs/overlayfs/super.c b/fs/overlayfs/super.c
+index e61aab1..7e94eae 100644
+--- a/fs/overlayfs/super.c
++++ b/fs/overlayfs/super.c
+@@ -1581,6 +1581,8 @@ static int ovl_fill_super_creds(struct fs_context *fc, struct super_block *sb)
+ 	sb->s_fs_info = ofs;
+ #ifdef CONFIG_FS_POSIX_ACL
+ 	sb->s_flags |= SB_POSIXACL;
++	/* The upper filesystem has its own say when the ACL gets there. */
++	sb->s_iflags |= SB_I_ACL_LIMITS;
+ #endif
+ 	sb->s_iflags |= SB_I_SKIP_SYNC;
+ 	/*
 diff --git a/fs/posix_acl.c b/fs/posix_acl.c
-index 9256607..407ce9f 100644
+index 9256607..373561f 100644
 --- a/fs/posix_acl.c
 +++ b/fs/posix_acl.c
 @@ -245,6 +245,7 @@ posix_acl_valid(struct user_namespace *user_ns, const struct posix_acl *acl)
@@ -340,7 +340,23 @@ index 9256607..407ce9f 100644
  			vfsgid = make_vfsgid(idmap, fs_userns, acl_e->e_gid);
  			ext_entry->e_id = cpu_to_le32(from_kgid(
  				caller_userns, vfsgid_into_kgid(vfsgid)));
-@@ -1067,10 +1141,12 @@ static int vfs_set_acl_idmapped_mnt(const struct mnt_idmap *idmap,
+@@ -957,6 +1031,15 @@ set_posix_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		int ret = posix_acl_valid(inode->i_sb->s_user_ns, acl);
+ 		if (ret)
+ 			return ret;
++		/*
++		 * If the filesystem, or its fsck, takes a limit for damage
++		 * and drops the ACL, the mode alone gives more than the ACL
++		 * did.  Limits are last in a valid ACL.
++		 */
++		if ((acl->a_entries[acl->a_count - 1].e_tag &
++		     (ACL_LIMIT_USER | ACL_LIMIT_GROUP)) &&
++		    !(inode->i_sb->s_iflags & SB_I_ACL_LIMITS))
++			return -EOPNOTSUPP;
+ 	}
+ 	return inode->i_op->set_acl(idmap, dentry, acl, type);
+ }
+@@ -1067,10 +1150,12 @@ static int vfs_set_acl_idmapped_mnt(const struct mnt_idmap *idmap,
  
  		switch (acl_e->e_tag) {
  		case ACL_USER:
@@ -353,36 +369,17 @@ index 9256607..407ce9f 100644
  			acl_e->e_gid = from_vfsgid(idmap, fs_userns,
  						   VFSGIDT_INIT(acl_e->e_gid));
  			break;
-diff --git a/fs/xfs/xfs_acl.c b/fs/xfs/xfs_acl.c
-index 20d87b5..058cd5f 100644
---- a/fs/xfs/xfs_acl.c
-+++ b/fs/xfs/xfs_acl.c
-@@ -71,10 +71,12 @@ xfs_acl_from_disk(
+diff --git a/include/linux/fs/super_types.h b/include/linux/fs/super_types.h
+index b09e8b2..8014e9d 100644
+--- a/include/linux/fs/super_types.h
++++ b/include/linux/fs/super_types.h
+@@ -360,5 +360,6 @@ struct super_block {
+ #define SB_I_ALLOW_HSM	0x00004000	/* Allow HSM events on this superblock */
+ #define SB_I_NO_DATA_INTEGRITY	0x00008000 /* fs cannot guarantee data persistence on sync */
+ #define SB_I_MULTIROOT	0x00010000	/* Multiple roots to the dentry tree */
++#define SB_I_ACL_LIMITS	0x00020000	/* POSIX ACLs can have limits */
  
- 		switch (acl_e->e_tag) {
- 		case ACL_USER:
-+		case ACL_LIMIT_USER:
- 			acl_e->e_uid = make_kuid(&init_user_ns,
- 						 be32_to_cpu(ace->ae_id));
- 			break;
- 		case ACL_GROUP:
-+		case ACL_LIMIT_GROUP:
- 			acl_e->e_gid = make_kgid(&init_user_ns,
- 						 be32_to_cpu(ace->ae_id));
- 			break;
-@@ -109,10 +111,12 @@ xfs_acl_to_disk(struct xfs_acl *aclp, const struct posix_acl *acl)
- 		ace->ae_tag = cpu_to_be32(acl_e->e_tag);
- 		switch (acl_e->e_tag) {
- 		case ACL_USER:
-+		case ACL_LIMIT_USER:
- 			ace->ae_id = cpu_to_be32(
- 					from_kuid(&init_user_ns, acl_e->e_uid));
- 			break;
- 		case ACL_GROUP:
-+		case ACL_LIMIT_GROUP:
- 			ace->ae_id = cpu_to_be32(
- 					from_kgid(&init_user_ns, acl_e->e_gid));
- 			break;
+ #endif /* _LINUX_FS_SUPER_TYPES_H */
 diff --git a/include/uapi/linux/posix_acl.h b/include/uapi/linux/posix_acl.h
 index 217e4e2..02e4cd4 100644
 --- a/include/uapi/linux/posix_acl.h
@@ -396,6 +393,18 @@ index 217e4e2..02e4cd4 100644
  
  /* permissions in the e_perm field */
  #define ACL_READ		(0x04)
+diff --git a/mm/shmem.c b/mm/shmem.c
+index a571310..f9a5264 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -5339,6 +5339,7 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
+ #endif
+ #ifdef CONFIG_TMPFS_POSIX_ACL
+ 	sb->s_flags |= SB_POSIXACL;
++	sb->s_iflags |= SB_I_ACL_LIMITS;
+ #endif
+ 	uuid_t uuid;
+ 	uuid_gen(&uuid);
 -- 
 2.54.0 (Apple Git-157)
 
